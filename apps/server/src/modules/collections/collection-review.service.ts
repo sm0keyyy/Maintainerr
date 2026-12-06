@@ -106,7 +106,9 @@ export class CollectionReviewService {
     private readonly logger: MaintainerrLogger,
     private readonly collectionService: CollectionsService,
     private readonly seerr: SeerrApiService,
-  ) {}
+  ) {
+    logger.setContext(CollectionReviewService.name);
+  }
 
   private async collection(id: number): Promise<Collection> {
     const collection = await this.collections.findOne({
@@ -531,7 +533,11 @@ export class CollectionReviewService {
       for (const key of watchlists.keys()) protections.seerrWatchlist.add(key);
     };
     const readPlex = async () => {
-      const users = await this.plex.getCorrectedUsers();
+      // Plex's nameless local account (id 0) has no plex.tv identity and so no
+      // watchlist; it is not a protection source.
+      const users = (await this.plex.getCorrectedUsers()).filter(
+        (user) => user.uuid || user.username,
+      );
       const readable = users.filter((user) => user.uuid);
       for (const user of users)
         if (!user.uuid)
