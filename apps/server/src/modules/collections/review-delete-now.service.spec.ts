@@ -6,6 +6,7 @@ import {
   createMediaItem,
 } from '../../../test/utils/data';
 import {
+  MovedFolder,
   RecycleBinPurgeService,
   RecycleBinRefused,
 } from '../actions/recycle-bin-purge.service';
@@ -14,15 +15,14 @@ import { SeerrApiService } from '../api/seerr-api/seerr-api.service';
 import { ServarrService } from '../api/servarr-api/servarr.service';
 import { MetadataService } from '../metadata/metadata.service';
 import { CollectionHandler } from './collection-handler';
+import { CollectionsService } from './collections.service';
 import {
   DeleteNowRequest,
   ReviewDeleteChecks,
   ReviewDeleteNowService,
 } from './review-delete-now.service';
 import { ReviewProtections } from './review-list';
-import { RunReads } from './review-run-reads';
 import { ReviewTargetRefused } from './review-target-refused';
-import { CollectionsService } from './collections.service';
 
 describe('Immediate review delete', () => {
   const collection = createCollection({
@@ -44,13 +44,20 @@ describe('Immediate review delete', () => {
     id: '777',
     type: 'movie',
     guid: 'plex://movie/5d7768258801970020c96c58',
+    path: '/movies/The Matrix (1999)/The Matrix (1999).mkv',
     providerIds: { tmdb: ['603'] },
   });
   const moviePath = '/data/library/movies/The Matrix (1999)';
   const plan = {
+    root: '/data/recycle-bin',
     bin: '/data/recycle-bin/radarr',
     name: 'The Matrix (1999)',
     folder: '/data/recycle-bin/radarr/The Matrix (1999)',
+  };
+  const moved: MovedFolder = {
+    dev: BigInt(1),
+    ino: BigInt(2),
+    mtimeNs: BigInt(3),
   };
 
   let service: ReviewDeleteNowService;
@@ -60,6 +67,8 @@ describe('Immediate review delete', () => {
   let recycleBin: Mocked<RecycleBinPurgeService>;
   let collectionService: Mocked<CollectionsService>;
   let getRecycleBin: jest.Mock;
+  let getRootFolders: jest.Mock;
+  let getMovies: jest.Mock;
   let arrDelete: jest.Mock;
   let checks: jest.Mocked<ReviewDeleteChecks>;
   let protections: ReviewProtections;
@@ -86,7 +95,6 @@ describe('Immediate review delete', () => {
       plexIds: ['777'],
     },
     inventory: [plexCopy],
-    reads: new RunReads(),
     checks,
   });
   const audits = () =>
@@ -118,14 +126,32 @@ describe('Immediate review delete', () => {
     getRecycleBin = jest
       .fn()
       .mockResolvedValue({ path: plan.bin, cleanupDays: 7 });
+    getRootFolders = jest
+      .fn()
+      .mockResolvedValue([{ id: 1, path: '/data/library/movies' }]);
+    getMovies = jest.fn().mockResolvedValue([
+      {
+        id: 42,
+        path: moviePath,
+        movieFile: { path: `${moviePath}/The Matrix (1999).mkv` },
+      },
+      {
+        id: 7,
+        path: '/data/library/movies/Alien (1979)',
+        movieFile: { path: '/data/library/movies/Alien (1979)/Alien.mkv' },
+      },
+    ]);
     unitRef.get(ServarrService).getRadarrApiClient.mockResolvedValue({
       getRecycleBin,
+      getRootFolders,
+      getMovies,
     } as never); // Network client boundary.
     unitRef
       .get(MetadataService)
       .resolveIdsForService.mockResolvedValue({ tmdb: 603, type: 'movie' });
     recycleBin = unitRef.get(RecycleBinPurgeService);
     recycleBin.plan.mockResolvedValue(plan);
+    recycleBin.capture.mockResolvedValue(moved);
     recycleBin.purge.mockResolvedValue(plan.folder);
     collectionService = unitRef.get(CollectionsService);
     // The handler stands in for the Radarr action: it runs the final check,
@@ -160,16 +186,24 @@ describe('Immediate review delete', () => {
     expect(usedRow).toBe(membership);
     expect(approval!.target.id).toBe(42);
     expect(arrDelete).toHaveBeenCalledWith(42);
-    // The bin is checked against the title's own path before the delete...
-    expect(recycleBin.plan).toHaveBeenCalledWith(plan.bin, moviePath);
-    expect(recycleBin.plan.mock.invocationCallOrder[0]).toBeLessThan(
-      arrDelete.mock.invocationCallOrder[0],
+    // The pinned bin is planned against the title's own path and the arr's
+    // root folders before the delete; the folder is noted right after it;
+    // only that folder is removed, and only if it is still the one noted.
+    expect(recycleBin.plan).toHaveBeenCalledWith(
+      plan.bin,
+      moviePath,
+      'radarr',
+      ['/data/library/movies'],
     );
-    // ...and only the planned folder is removed after it.
+    const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+      mock.mock.invocationCallOrder[0];
+    expect(order(recycleBin.plan)).toBeLessThan(order(arrDelete));
+    expect(order(recycleBin.capture)).toBeGreaterThan(order(arrDelete));
+    expect(recycleBin.capture).toHaveBeenCalledWith(plan);
     expect(recycleBin.purge).toHaveBeenCalledTimes(1);
-    expect(recycleBin.purge).toHaveBeenCalledWith(plan);
-    expect(recycleBin.purge.mock.invocationCallOrder[0]).toBeGreaterThan(
-      arrDelete.mock.invocationCallOrder[0],
+    expect(recycleBin.purge).toHaveBeenCalledWith(plan, moved);
+    expect(order(recycleBin.purge)).toBeGreaterThan(
+      order(recycleBin.capture),
     );
     expect(checks.validateTarget).toHaveBeenCalledTimes(2);
     expect(seerr.removeMediaByTmdbId).toHaveBeenCalledWith(603, 'movie');
@@ -203,7 +237,7 @@ describe('Immediate review delete', () => {
 
     expect(result.kind).toBe('saved');
     expect(result.outcome).toMatchObject({ status: 'saved', reason: why });
-    expect(handler.handleMedia).not.toHaveBeenCalled();
+    expect(arrDelete).not.toHaveBeenCalled();
     expect(recycleBin.plan).not.toHaveBeenCalled();
     expect(recycleBin.purge).not.toHaveBeenCalled();
     expect(seerr.removeMediaByTmdbId).not.toHaveBeenCalled();
@@ -219,7 +253,7 @@ describe('Immediate review delete', () => {
       status: 'saved',
       reason: 'Affected Plex item was watched recently',
     });
-    expect(handler.handleMedia).not.toHaveBeenCalled();
+    expect(arrDelete).not.toHaveBeenCalled();
   });
 
   it('saves a partly watched title', async () => {
@@ -232,7 +266,41 @@ describe('Immediate review delete', () => {
       status: 'saved',
       reason: 'Partly watched by someone',
     });
-    expect(handler.handleMedia).not.toHaveBeenCalled();
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it('reads partly watched state, requests and watchlists again for every title, just before its delete', async () => {
+    await service.deleteNow(request());
+    await service.deleteNow(request());
+    expect(stored.getReviewSnapshot).toHaveBeenCalledTimes(2);
+    expect(checks.reviewProtections).toHaveBeenCalledTimes(2);
+    expect(getRecycleBin).toHaveBeenCalledTimes(2);
+    expect(getRootFolders).toHaveBeenCalledTimes(2);
+    expect(
+      checks.reviewProtections.mock.invocationCallOrder[0],
+    ).toBeLessThan(arrDelete.mock.invocationCallOrder[0]);
+  });
+
+  it('deletes nothing when Seerr requests or watchlists cannot be read', async () => {
+    checks.reviewProtections.mockRejectedValue(new Error('Seerr unread'));
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('transient');
+    expect(result.outcome).toMatchObject({
+      status: 'failed',
+      reason: 'Seerr unread',
+      arrDeleted: false,
+    });
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it('deletes nothing when the stored watch state cannot be read', async () => {
+    stored.getReviewSnapshot.mockImplementation(() => {
+      throw new Error('database locked');
+    });
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('transient');
+    expect(result.outcome.reason).toBe('database locked');
+    expect(arrDelete).not.toHaveBeenCalled();
   });
 
   it('refuses a title whose arr target no longer matches', async () => {
@@ -246,41 +314,100 @@ describe('Immediate review delete', () => {
       reason: 'Canonical arr target changed',
       arrDeleted: false,
     });
-    expect(handler.handleMedia).not.toHaveBeenCalled();
+    expect(arrDelete).not.toHaveBeenCalled();
   });
 
   it.each([
+    [
+      'overlaps another title',
+      {
+        id: 9,
+        path: '/data/library/movies',
+      },
+      /overlaps the folder/,
+    ],
+    [
+      "holds another title's file",
+      {
+        id: 9,
+        path: '/data/library/movies/Lurking Fear (1994)',
+        movieFile: { path: `${moviePath}/Lurking Fear (1994).mkv` },
+      },
+      /holds the file/,
+    ],
+  ])('refuses before the arr delete when the folder %s', async (_what, extra, message) => {
+    getMovies.mockResolvedValue([{ id: 42, path: moviePath }, extra]);
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('refused');
+    expect(result.outcome).toMatchObject({
+      status: 'failed',
+      arrDeleted: false,
+      reason: expect.stringMatching(message),
+    });
+    expect(arrDelete).not.toHaveBeenCalled();
+    expect(recycleBin.plan).not.toHaveBeenCalled();
+  });
+
+  it('refuses before the arr delete when the folder is a library root', async () => {
+    getRootFolders.mockResolvedValue([{ id: 1, path: moviePath }]);
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('refused');
+    expect(result.outcome.reason).toMatch(/library root/);
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it('refuses before the arr delete when the folder holds a different Plex title', async () => {
+    const other = createMediaItem({
+      id: '888',
+      type: 'movie',
+      title: 'Lurking Fear',
+      path: '/movies/The Matrix (1999)/Lurking Fear.mkv',
+      providerIds: { tmdb: ['70000'] },
+    });
+    const result = await service.deleteNow({
+      ...request(),
+      inventory: [plexCopy, other],
+    });
+    expect(result.kind).toBe('refused');
+    expect(result.outcome.reason).toMatch(/Plex title "Lurking Fear"/);
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it('deletes nothing when the arr library or root folders cannot be read', async () => {
+    getMovies.mockResolvedValue(undefined);
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('transient');
+    expect(result.outcome.reason).toMatch(/unread/);
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'is not the pinned bin',
     'is outside the configured recycle bin',
     'already holds the title folder',
-  ])(
-    'deletes nothing when the recycle bin %s',
-    async (message) => {
-      recycleBin.plan.mockRejectedValue(new RecycleBinRefused(message));
-      const result = await service.deleteNow(request());
-      expect(result.kind).toBe('transient');
-      expect(result.outcome).toMatchObject({
-        status: 'failed',
-        reason: message,
-        arrDeleted: false,
-      });
-      expect(handler.handleMedia).not.toHaveBeenCalled();
-      expect(arrDelete).not.toHaveBeenCalled();
-      expect(recycleBin.purge).not.toHaveBeenCalled();
-    },
-  );
+  ])('deletes nothing when the recycle bin %s', async (message) => {
+    recycleBin.plan.mockRejectedValue(new RecycleBinRefused(message));
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('transient');
+    expect(result.outcome).toMatchObject({
+      status: 'failed',
+      reason: message,
+      arrDeleted: false,
+    });
+    expect(arrDelete).not.toHaveBeenCalled();
+    expect(recycleBin.purge).not.toHaveBeenCalled();
+  });
 
   it('deletes nothing when the arr media-management settings cannot be read', async () => {
     getRecycleBin.mockResolvedValue(undefined);
     const result = await service.deleteNow(request());
-    expect(result.outcome).toMatchObject({
-      status: 'failed',
-      reason: 'arr media-management settings unread',
-    });
+    expect(result.outcome).toMatchObject({ status: 'failed' });
+    expect(result.outcome.reason).toMatch(/unread/);
     expect(arrDelete).not.toHaveBeenCalled();
   });
 
   it('reports a missing moved folder as a failure after the arr delete, removing nothing else', async () => {
-    recycleBin.purge.mockRejectedValue(
+    recycleBin.capture.mockRejectedValue(
       new RecycleBinRefused(`moved folder ${plan.folder} not found`),
     );
     const result = await service.deleteNow(request());
@@ -291,7 +418,7 @@ describe('Immediate review delete', () => {
       purgedFolder: null,
       reason: expect.stringContaining('not found'),
     });
-    expect(recycleBin.purge).toHaveBeenCalledTimes(1);
+    expect(recycleBin.purge).not.toHaveBeenCalled();
     expect(audits().at(-1)).toEqual({
       type: 'review_deletion',
       data: expect.objectContaining({
@@ -299,6 +426,15 @@ describe('Immediate review delete', () => {
         purgeError: expect.stringContaining('not found'),
       }),
     });
+  });
+
+  it('reports a folder that changed since the arr moved it', async () => {
+    recycleBin.purge.mockRejectedValue(
+      new RecycleBinRefused('no longer the folder the arr moved there'),
+    );
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('cleanup-failed');
+    expect(result.outcome.reason).toContain('no longer the folder');
   });
 
   it('deletes for good without a purge when the arr has no recycle bin', async () => {
@@ -310,6 +446,7 @@ describe('Immediate review delete', () => {
       purgedFolder: null,
     });
     expect(recycleBin.plan).not.toHaveBeenCalled();
+    expect(recycleBin.capture).not.toHaveBeenCalled();
     expect(recycleBin.purge).not.toHaveBeenCalled();
   });
 
@@ -327,6 +464,7 @@ describe('Immediate review delete', () => {
         arrDeleted: false,
         reason: expect.stringContaining(reason),
       });
+      expect(recycleBin.capture).not.toHaveBeenCalled();
       expect(recycleBin.purge).not.toHaveBeenCalled();
       expect(seerr.removeMediaByTmdbId).not.toHaveBeenCalled();
     },
@@ -348,14 +486,5 @@ describe('Immediate review delete', () => {
     });
     expect(result.outcome.status).toBe('failed');
     expect(handler.handleMedia).not.toHaveBeenCalled();
-  });
-
-  it('reads protections and the recycle bin settings once for a whole batch', async () => {
-    const shared = request();
-    await service.deleteNow(shared);
-    await service.deleteNow({ ...request(), reads: shared.reads });
-    expect(checks.reviewProtections).toHaveBeenCalledTimes(1);
-    expect(getRecycleBin).toHaveBeenCalledTimes(1);
-    expect(recycleBin.plan).toHaveBeenCalledTimes(2);
   });
 });

@@ -9,7 +9,11 @@ import {
   ReviewSeerrOutcome,
   ReviewTitleIdentity,
 } from '@maintainerr/contracts';
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -162,32 +166,45 @@ export class ReviewDeletionJobService {
   }
 
   /**
-   * Deletes every approved title still waiting in Leaving soon now, through
-   * the same immediate path a fresh approval takes: protections re-checked,
-   * arr delete with files, the title's recycle bin folder removed, Seerr
-   * cleared, audit written, Leaving soon entry dropped. Titles approved
-   * before approval deleted at once are processed this way. A title that
-   * cannot be checked or deleted stays pending, with the reason in its note.
+   * Deletes the listed approved titles now, through the same immediate path a
+   * fresh approval takes: protections re-read, arr delete with files, the
+   * title's recycle bin folder removed, Seerr cleared, audit written, Leaving
+   * soon entry dropped. Only titles approved before approval deleted at once
+   * (a `review_pending` row with its Plex Leaving soon collection) qualify;
+   * every listed id must be such a row and still pending, or nothing is
+   * touched. Like the daily job, a title removed from the Plex Leaving soon
+   * shelf counts as cancelled, and an unreadable shelf leaves it pending. A
+   * title that cannot be checked or deleted stays pending, with the reason in
+   * its note.
    */
-  async deletePendingNow(): Promise<ReviewApprovalResult> {
+  async deletePendingNow(ids: number[]): Promise<ReviewApprovalResult> {
     const release = this.executionLock.tryAcquire(
       RULES_COLLECTIONS_EXECUTION_LOCK_KEY,
     );
     if (!release)
       throw new ConflictException('A collection or rule run is in progress');
     try {
+      const pending = new Map(
+        (await this.leavingSoon.pendingRows()).map((row) => [row.id, row]),
+      );
+      const refused = ids.filter(
+        (id) => !pending.get(id)?.plexCollectionId,
+      );
+      if (refused.length)
+        throw new BadRequestException(
+          `Not a pending manual approval: ${refused.join(', ')}. Nothing was deleted.`,
+        );
       const reads = new RunReads();
       const result: ReviewApprovalResult = { items: [] };
-      for (const row of await this.leavingSoon.pendingRows()) {
+      for (const id of ids) {
+        const row = pending.get(id)!;
         try {
           result.items.push(await this.deleteRowNow(row, reads));
         } catch (error) {
           this.logger.error(
             `Approved title ${row.id} (${row.title}) failed: ${errorText(error)}`,
           );
-          result.items.push(
-            this.outcome(row, 'failed', errorText(error)),
-          );
+          result.items.push(this.outcome(row, 'failed', errorText(error)));
         }
       }
       await this.leavingSoon.reconcile();
@@ -241,6 +258,20 @@ export class ReviewDeletionJobService {
       await this.leavingSoon.release(row, 'not-deleted', reason);
       return this.outcome(row, 'failed', reason);
     }
+    let shown: Set<string>;
+    try {
+      shown = await reads.get(`leaving:${row.plexCollectionId}`, () =>
+        this.leavingSoon.children(row.plexCollectionId),
+      );
+    } catch (error) {
+      return waiting(`Plex Leaving soon unread: ${errorText(error)}`);
+    }
+    if (!shown.has(row.mediaServerId)) {
+      const reason =
+        'Removed from Plex Leaving soon before its date; treated as cancelled';
+      await this.leavingSoon.release(row, 'cancelled', reason);
+      return this.outcome(row, 'saved', reason);
+    }
     let inventory: MediaItem[];
     try {
       inventory = await reads.get(`inventory:${collection.type}`, () =>
@@ -265,7 +296,6 @@ export class ReviewDeletionJobService {
       },
       identity: this.identity(row),
       inventory,
-      reads,
       checks: this.review,
     });
     const arr = row.arrService === 'radarr' ? 'Radarr' : 'Sonarr';

@@ -1,5 +1,10 @@
-import { ReviewApprovalResult, ReviewPendingItem } from '@maintainerr/contracts';
 import {
+  ReviewApprovalResult,
+  ReviewPendingItem,
+  reviewDeleteNowSchema,
+} from '@maintainerr/contracts';
+import {
+  Body,
   Controller,
   Get,
   Param,
@@ -8,6 +13,8 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import { ZodValidationPipe } from 'nestjs-zod';
+import { z } from 'zod';
 import { ReviewDeletionJobService } from './review-deletion-job.service';
 import { ReviewLeavingSoonService } from './review-leaving-soon.service';
 
@@ -15,7 +22,7 @@ import { ReviewLeavingSoonService } from './review-leaving-soon.service';
  * Approved review titles still waiting in Plex "Leaving soon": those approved
  * before approval deleted at once. The list shows pending titles (all
  * statuses with `all=true`); cancel pulls a pending title back; delete-now
- * deletes every pending title permanently, right away.
+ * deletes the listed pending titles permanently, right away.
  */
 @Controller('api/review/leaving-soon')
 export class ReviewLeavingSoonController {
@@ -34,8 +41,11 @@ export class ReviewLeavingSoonController {
   }
 
   @Post('/delete-now')
-  deleteNow(): Promise<ReviewApprovalResult> {
-    return this.deletionJob.deletePendingNow();
+  deleteNow(
+    @Body(new ZodValidationPipe(reviewDeleteNowSchema))
+    request: z.infer<typeof reviewDeleteNowSchema>,
+  ): Promise<ReviewApprovalResult> {
+    return this.deletionJob.deletePendingNow(request.ids);
   }
 
   @Post('/:id/cancel')

@@ -9,11 +9,12 @@ import {
   ReviewTitleIdentity,
 } from '@maintainerr/contracts';
 import { Injectable } from '@nestjs/common';
-import { allowsReviewDeletion, ReviewTarget } from '../actions/review-deletion';
 import {
+  MovedFolder,
   RecycleBinPlan,
   RecycleBinPurgeService,
 } from '../actions/recycle-bin-purge.service';
+import { allowsReviewDeletion, ReviewTarget } from '../actions/review-deletion';
 import {
   PlexStoredWatchService,
   StoredReviewSnapshot,
@@ -28,8 +29,8 @@ import type { CollectionReviewService } from './collection-review.service';
 import { CollectionsService } from './collections.service';
 import { Collection } from './entities/collection.entities';
 import { CollectionMedia } from './entities/collection_media.entities';
-import { requestOrWatchlistHit, ReviewProtections } from './review-list';
-import { RunReads } from './review-run-reads';
+import { assertFolderFence, FenceNeighbour } from './review-folder-fence';
+import { requestOrWatchlistHit } from './review-list';
 import { ReviewTargetRefused } from './review-target-refused';
 
 const REVIEW_WINDOW_MS = 365 * 86400000;
@@ -54,7 +55,6 @@ export interface DeleteNowRequest {
   identity: ReviewTitleIdentity;
   /** Fresh Plex inventory, one read for the whole batch. */
   inventory: MediaItem[];
-  reads: RunReads;
   checks: ReviewDeleteChecks;
 }
 
@@ -62,8 +62,9 @@ export interface DeleteNowRequest {
  * How the attempt ended, for callers that keep a queue row:
  * `deleted`: gone, cleaned up; `cleanup-failed`: gone from the arr but a later
  * step failed; `saved`: a protection applied; `refused`: the bound target no
- * longer matches; `arr-refused`, `uncertain`: the arr said no, or did not
- * answer; `transient`: nothing was sent and a later try may work.
+ * longer matches or its folder is not this title's alone; `arr-refused`,
+ * `uncertain`: the arr said no, or did not answer; `transient`: nothing was
+ * sent and a later try may work.
  */
 export type DeleteNowKind =
   | 'deleted'
@@ -79,6 +80,14 @@ export interface DeleteNowResult {
   outcome: ReviewApprovalOutcome;
 }
 
+/** What the arr reports about itself, read fresh before each delete. */
+interface ArrState {
+  /** The Recycling Bin folder; empty when the arr has none. */
+  binPath: string;
+  roots: string[];
+  neighbours: FenceNeighbour[];
+}
+
 /**
  * Deletes one title the operator approved, permanently and at once, through
  * the same protected path the daily Leaving soon job uses: identity and arr
@@ -87,6 +96,12 @@ export interface DeleteNowResult {
  * title's folder removed from the arr recycle bin, the Seerr entry cleared and
  * an audit record in the collection log. Nothing here touches Plex "Leaving
  * soon". Callers hold the rules and collections execution lock.
+ *
+ * Everything that can protect a title or fence its folder is read again in
+ * the hook that runs right before the arr request, for each title, with no
+ * cache shared between titles: partly watched state, Seerr requests and
+ * watchlists (unreadable state refuses the delete), that the arr folder is
+ * this title's alone, and the recycle bin it will move into.
  */
 @Injectable()
 export class ReviewDeleteNowService {
@@ -104,8 +119,7 @@ export class ReviewDeleteNowService {
   }
 
   async deleteNow(request: DeleteNowRequest): Promise<DeleteNowResult> {
-    const { collection, membership, target, identity, inventory, reads } =
-      request;
+    const { collection, membership, target, identity, inventory } = request;
     const arr = target.kind === 'radarr' ? 'Radarr' : 'Sonarr';
     const result = (
       kind: DeleteNowKind,
@@ -142,8 +156,8 @@ export class ReviewDeleteNowService {
       );
 
     let tmdbId: number | null;
-    let plan: RecycleBinPlan | null;
     try {
+      // An early look, so a changed target is refused before the fresh reads.
       identity.plexIds = await request.checks.validateTarget(
         collection,
         membership,
@@ -152,20 +166,6 @@ export class ReviewDeleteNowService {
       );
       // The Plex item still exists here; after the delete it may not.
       tmdbId = await this.tmdbId(identity, membership, target);
-      const type = collection.type as 'movie' | 'show';
-      const copies = inventory.filter((item) =>
-        identity.plexIds.includes(item.id),
-      );
-      const kept = await this.protectedReason(
-        type,
-        copies,
-        tmdbId,
-        target,
-        reads,
-        request.checks,
-      );
-      if (kept) return result('saved', 'saved', kept);
-      plan = await this.binPlan(target, reads);
     } catch (error) {
       return notDeleted(error);
     }
@@ -185,20 +185,59 @@ export class ReviewDeleteNowService {
       sent: boolean;
       recorded?: ReviewDeletionStatus;
       auditFailed: boolean;
-    } = { arr: 'not-deleted', sent: false, auditFailed: false };
+      plan: RecycleBinPlan | null;
+      moved?: MovedFolder;
+      captureError?: string;
+    } = { arr: 'not-deleted', sent: false, auditFailed: false, plan: null };
     const recordOutcome = async (status: ReviewArrOutcome) => {
       state.sent = true;
       state.arr = status;
+      // First thing after the arr answers: note which directory it moved.
+      if (status === 'deleted' && state.plan) {
+        try {
+          state.moved = await this.recycleBin.capture(state.plan);
+        } catch (error) {
+          state.captureError = errorText(error);
+        }
+      }
       state.auditFailed = !(await this.record(collection, audit(status)));
       state.recorded = status;
     };
     const beforeDelete = async () => {
+      state.plan = null;
       identity.plexIds = await request.checks.validateTarget(
         collection,
         membership,
         target,
         inventory,
       );
+      const type = collection.type as 'movie' | 'show';
+      const copies = inventory.filter((item) =>
+        identity.plexIds.includes(item.id),
+      );
+      const kept = await this.protectedReason(
+        type,
+        copies,
+        tmdbId,
+        target,
+        request.checks,
+      );
+      if (kept) throw new ReviewTargetRefused('saved', kept);
+      const arrState = await this.readArr(target);
+      assertFolderFence({
+        target,
+        roots: arrState.roots,
+        neighbours: arrState.neighbours,
+        inventory,
+      });
+      state.plan = arrState.binPath
+        ? await this.recycleBin.plan(
+            arrState.binPath,
+            target.path,
+            target.kind,
+            arrState.roots,
+          )
+        : null;
     };
     let cleanupFailed = false;
     let failure: unknown;
@@ -242,9 +281,13 @@ export class ReviewDeleteNowService {
     }
     let purgedFolder: string | undefined;
     let purgeError: string | undefined;
-    if (plan) {
+    if (state.plan) {
       try {
-        purgedFolder = await this.recycleBin.purge(plan);
+        if (!state.moved)
+          throw new Error(
+            `moved folder not recorded after the arr delete: ${state.captureError ?? 'unknown'}`,
+          );
+        purgedFolder = await this.recycleBin.purge(state.plan, state.moved);
       } catch (error) {
         purgeError = errorText(error);
         this.logger.error(
@@ -271,7 +314,11 @@ export class ReviewDeleteNowService {
         ...(purgeError ? { purgeError } : {}),
       }),
     );
-    const extra = { arrDeleted: true, seerr, purgedFolder: purgedFolder ?? null };
+    const extra = {
+      arrDeleted: true,
+      seerr,
+      purgedFolder: purgedFolder ?? null,
+    };
     return problems.length
       ? result(
           'cleanup-failed',
@@ -303,27 +350,25 @@ export class ReviewDeleteNowService {
   }
 
   /**
-   * M18: a Seerr request in the last year, any watchlist, or a partly watched
-   * copy protects the title. Null when none applies.
+   * M18, read fresh for this title alone: a Seerr request in the last year,
+   * any watchlist, or a partly watched copy protects it. Null when none
+   * applies; throws when any source cannot be read.
    */
   private async protectedReason(
     type: 'movie' | 'show',
     copies: MediaItem[],
     tmdbId: number | null,
     target: ReviewTarget,
-    reads: RunReads,
     checks: ReviewDeleteChecks,
   ): Promise<string | null> {
-    const snapshot = await reads.get<StoredReviewSnapshot>(
-      `snapshot:${type}`,
-      () => this.storedWatch.getReviewSnapshot(type),
-    );
+    const snapshot: StoredReviewSnapshot =
+      await this.storedWatch.getReviewSnapshot(type);
     const partly = copies.find(
       (copy) => snapshot.states.get(copy.id)?.inProgress,
     );
     if (partly) return 'Partly watched by someone';
-    const protections = await reads.get<ReviewProtections>('protections', () =>
-      checks.reviewProtections(Date.now() - REVIEW_WINDOW_MS),
+    const protections = await checks.reviewProtections(
+      Date.now() - REVIEW_WINDOW_MS,
     );
     const hit = requestOrWatchlistHit(
       protections,
@@ -341,25 +386,41 @@ export class ReviewDeleteNowService {
     return null;
   }
 
-  /**
-   * The folder the arr will move the title into, checked before the delete.
-   * Null when the arr has no recycle bin: it then deletes for good. Throws
-   * when the bin is unreadable, outside the allowed root or not mounted.
-   */
-  private async binPlan(
-    target: ReviewTarget,
-    reads: RunReads,
-  ): Promise<RecycleBinPlan | null> {
-    const bin = await reads.get(
-      `recycle:${target.kind}:${target.settingsId}`,
-      async () =>
-        (target.kind === 'radarr'
-          ? await this.servarr.getRadarrApiClient(target.settingsId)
-          : await this.servarr.getSonarrApiClient(target.settingsId)
-        ).getRecycleBin(),
-    );
-    if (!bin) throw new Error('arr media-management settings unread');
-    return bin.path ? this.recycleBin.plan(bin.path, target.path) : null;
+  /** The arr's recycle bin, root folders and every other tracked title. */
+  private async readArr(target: ReviewTarget): Promise<ArrState> {
+    const unread = () =>
+      new Error('arr media-management settings, root folders or library unread');
+    if (target.kind === 'radarr') {
+      const api = await this.servarr.getRadarrApiClient(target.settingsId);
+      const [bin, roots, movies] = await Promise.all([
+        api.getRecycleBin(),
+        api.getRootFolders({ fresh: true }),
+        api.getMovies(),
+      ]);
+      if (!bin || !Array.isArray(roots) || !Array.isArray(movies))
+        throw unread();
+      return {
+        binPath: bin.path,
+        roots: roots.map((folder) => folder.path).filter(Boolean),
+        neighbours: movies.map((movie) => ({
+          id: movie.id,
+          path: movie.path,
+          filePath: movie.movieFile?.path,
+        })),
+      };
+    }
+    const api = await this.servarr.getSonarrApiClient(target.settingsId);
+    const [bin, roots, series] = await Promise.all([
+      api.getRecycleBin(),
+      api.getRootFolders({ fresh: true }),
+      api.getSeries(),
+    ]);
+    if (!bin || !Array.isArray(roots) || !Array.isArray(series)) throw unread();
+    return {
+      binPath: bin.path,
+      roots: roots.map((folder) => folder.path).filter(Boolean),
+      neighbours: series.map((show) => ({ id: show.id, path: show.path })),
+    };
   }
 
   /** Clears the Seerr media entry and its requests so it can be re-requested. */

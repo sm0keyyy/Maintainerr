@@ -49,7 +49,6 @@ import {
   validImdbRating,
 } from './review-list';
 import { ReviewDeleteNowService } from './review-delete-now.service';
-import { RunReads } from './review-run-reads';
 import { ReviewTargetRefused } from './review-target-refused';
 
 const REVIEW_WINDOW_MS = 365 * 86400000;
@@ -792,7 +791,6 @@ export class CollectionReviewService {
       }
       // Past this point nothing can be undone, so every title was bound and
       // checked above; a title that fails now is reported, and the rest go on.
-      const reads = new RunReads();
       const result: ReviewApprovalResult = { items: [] };
       for (const { target, ...identity } of entries) {
         const { outcome } = await this.deleteNow.deleteNow({
@@ -802,7 +800,6 @@ export class CollectionReviewService {
           target,
           identity,
           inventory,
-          reads,
           checks: this,
         });
         result.items.push(outcome);

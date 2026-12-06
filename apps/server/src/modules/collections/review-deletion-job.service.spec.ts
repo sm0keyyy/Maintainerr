@@ -3,7 +3,7 @@ import {
   ReviewTitleIdentity,
   ServarrAction,
 } from '@maintainerr/contracts';
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Mocked, TestBed } from '@suites/unit';
@@ -777,11 +777,11 @@ describe('Leaving soon daily job', () => {
       }));
     });
 
-    it('runs a pending row through the immediate path without waiting for its date', async () => {
+    it('runs a listed pending row through the immediate path without waiting for its date', async () => {
       const row = pendingRow({ deleteAt: new Date(now.getTime() + 9 * day) });
       leavingSoon.pendingRows.mockResolvedValue([row]);
 
-      const result = await job.deletePendingNow();
+      const result = await job.deletePendingNow([10]);
 
       expect(result.items).toEqual([
         expect.objectContaining({ id: '777', status: 'deleted' }),
@@ -809,20 +809,88 @@ describe('Leaving soon daily job', () => {
       );
       expect(leavingSoon.removeFromPlex).toHaveBeenCalledWith('9001', '777');
       expect(leavingSoon.reconcile).toHaveBeenCalled();
-      // Not the 14 day route: no Plex collection check, no recycle-bin gate.
+      // Not the 14 day route: no old recycle-bin gate, no job-side handler.
       expect(handler.handleMedia).not.toHaveBeenCalled();
-      expect(leavingSoon.children).not.toHaveBeenCalled();
       expect(getRecycleBin).not.toHaveBeenCalled();
     });
 
-    it('reads the Plex inventory once for the whole run', async () => {
+    it('touches only the listed rows', async () => {
+      leavingSoon.pendingRows.mockResolvedValue([
+        pendingRow(),
+        pendingRow({ id: 11, mediaServerId: '778' }),
+        pendingRow({ id: 12, mediaServerId: '779' }),
+      ]);
+      leavingSoon.children.mockResolvedValue(new Set(['777', '778', '779']));
+      const result = await job.deletePendingNow([12, 10]);
+      expect(result.items.map((item) => item.id)).toEqual(['779', '777']);
+      expect(deleteNow.deleteNow).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['an id that is not a row', [10, 99]],
+      ['a row that is not pending', [10, 13]],
+    ])('refuses %s and touches nothing', async (_what, ids) => {
+      // Row 13 resolved earlier, so pendingRows does not return it.
+      leavingSoon.pendingRows.mockResolvedValue([pendingRow()]);
+      await expect(job.deletePendingNow(ids)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(leavingSoon.transition).not.toHaveBeenCalled();
+      expect(deleteNow.deleteNow).not.toHaveBeenCalled();
+    });
+
+    it('refuses a row without a Plex Leaving soon collection (not a manual approval)', async () => {
+      leavingSoon.pendingRows.mockResolvedValue([
+        pendingRow({ plexCollectionId: '' }),
+      ]);
+      await expect(job.deletePendingNow([10])).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(deleteNow.deleteNow).not.toHaveBeenCalled();
+    });
+
+    it('reads the Plex inventory and shelf once for the whole run', async () => {
       leavingSoon.pendingRows.mockResolvedValue([
         pendingRow(),
         pendingRow({ id: 11, mediaServerId: '778' }),
       ]);
-      await job.deletePendingNow();
+      leavingSoon.children.mockResolvedValue(new Set(['777', '778']));
+      await job.deletePendingNow([10, 11]);
       expect(review.inventory).toHaveBeenCalledTimes(1);
+      expect(leavingSoon.children).toHaveBeenCalledTimes(1);
       expect(deleteNow.deleteNow).toHaveBeenCalledTimes(2);
+    });
+
+    it('treats a title removed from the Plex Leaving soon shelf as cancelled and deletes nothing', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      leavingSoon.children.mockResolvedValue(new Set(['555']));
+      const result = await job.deletePendingNow([10]);
+      expect(result.items[0]).toMatchObject({ status: 'saved' });
+      expect(leavingSoon.release).toHaveBeenCalledWith(
+        row,
+        'cancelled',
+        'Removed from Plex Leaving soon before its date; treated as cancelled',
+      );
+      expect(leavingSoon.transition).not.toHaveBeenCalled();
+      expect(deleteNow.deleteNow).not.toHaveBeenCalled();
+    });
+
+    it('keeps a title pending, deleting nothing, when the Plex shelf cannot be read', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      leavingSoon.children.mockRejectedValue(new Error('Plex 500'));
+      const result = await job.deletePendingNow([10]);
+      expect(result.items[0]).toMatchObject({
+        status: 'failed',
+        reason: 'Plex Leaving soon unread: Plex 500',
+      });
+      expect(leavingSoon.note).toHaveBeenCalledWith(
+        row,
+        'Waiting: Plex Leaving soon unread: Plex 500',
+      );
+      expect(leavingSoon.transition).not.toHaveBeenCalled();
+      expect(deleteNow.deleteNow).not.toHaveBeenCalled();
     });
 
     it('ends a protected title as saved and takes it off Plex', async () => {
@@ -838,7 +906,7 @@ describe('Leaving soon daily job', () => {
           purgedFolder: null,
         }),
       }));
-      const result = await job.deletePendingNow();
+      const result = await job.deletePendingNow([10]);
       expect(result.items[0]).toMatchObject({
         status: 'saved',
         reason: 'On a watchlist',
@@ -863,7 +931,7 @@ describe('Leaving soon daily job', () => {
           purgedFolder: null,
         }),
       }));
-      await job.deletePendingNow();
+      await job.deletePendingNow([10]);
       expect(leavingSoon.transition).toHaveBeenLastCalledWith(
         row,
         'deleting',
@@ -889,7 +957,7 @@ describe('Leaving soon daily job', () => {
           purgedFolder: null,
         }),
       }));
-      await job.deletePendingNow();
+      await job.deletePendingNow([10]);
       expect(leavingSoon.transition).toHaveBeenLastCalledWith(
         row,
         'deleting',
@@ -905,7 +973,7 @@ describe('Leaving soon daily job', () => {
       const row = pendingRow();
       leavingSoon.pendingRows.mockResolvedValue([row]);
       media.findOne.mockResolvedValue(null);
-      const result = await job.deletePendingNow();
+      const result = await job.deletePendingNow([10]);
       expect(result.items[0].status).toBe('failed');
       expect(leavingSoon.release).toHaveBeenCalledWith(
         row,
@@ -920,8 +988,9 @@ describe('Leaving soon daily job', () => {
         pendingRow(),
         pendingRow({ id: 11, mediaServerId: '778' }),
       ]);
+      leavingSoon.children.mockResolvedValue(new Set(['777', '778']));
       deleteNow.deleteNow.mockRejectedValueOnce(new Error('database locked'));
-      const result = await job.deletePendingNow();
+      const result = await job.deletePendingNow([10, 11]);
       expect(result.items.map((item) => item.status)).toEqual([
         'failed',
         'deleted',
@@ -932,7 +1001,7 @@ describe('Leaving soon daily job', () => {
     it('refuses while a rule or collection run holds the lock', async () => {
       const locked = await TestBed.solitary(ReviewDeletionJobService).compile();
       locked.unitRef.get(ExecutionLockService).tryAcquire.mockReturnValue(null);
-      await expect(locked.unit.deletePendingNow()).rejects.toThrow(
+      await expect(locked.unit.deletePendingNow([10])).rejects.toThrow(
         ConflictException,
       );
       expect(

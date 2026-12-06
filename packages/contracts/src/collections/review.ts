@@ -14,6 +14,21 @@ export const reviewApprovalSchema = z.object({
 /** Titles to keep forever: a global exclusion, so no rule or review lists them again. */
 export const reviewKeepSchema = reviewApprovalSchema
 
+/**
+ * Ids of the `review_pending` rows (titles approved before approval deleted at
+ * once) to delete now. Only these rows are touched.
+ */
+export const reviewDeleteNowSchema = z.object({
+  ids: z
+    .array(z.number().int().positive())
+    .min(1)
+    .max(500)
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      'Duplicate ids are not allowed',
+    ),
+})
+
 export interface ReviewWatcher {
   userId: string
   name: string
