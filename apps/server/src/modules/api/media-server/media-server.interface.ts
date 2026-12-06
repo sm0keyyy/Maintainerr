@@ -350,8 +350,13 @@ export interface IMediaServerService {
    * Callers must treat a throw as "children unknown" and skip membership
    * reconciliation instead of acting on an empty list; like itemExists,
    * uncertainty must never add or remove anything.
+   * `useCache = false` asks for a read past any adapter cache (Plex caches
+   * child pages for five minutes); adapters that do not cache ignore it.
    */
-  getCollectionChildren(collectionId: string): Promise<MediaItem[]>;
+  getCollectionChildren(
+    collectionId: string,
+    useCache?: boolean,
+  ): Promise<MediaItem[]>;
 
   /**
    * Add an item to a collection.

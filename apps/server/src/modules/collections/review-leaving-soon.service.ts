@@ -105,11 +105,15 @@ export class ReviewLeavingSoonService {
     row.verifiedAt = at;
   }
 
-  /** Plex ids currently in one "Leaving soon" collection. Throws when unread. */
+  /**
+   * Plex ids currently in one "Leaving soon" collection, read from Plex
+   * itself, never from the five-minute child cache: a title someone just
+   * took off the shelf must read as gone. Throws when unread.
+   */
   async children(plexCollectionId: string): Promise<Set<string>> {
     const server = await this.mediaServerFactory.getService();
     return new Set(
-      (await server.getCollectionChildren(plexCollectionId)).map(
+      (await server.getCollectionChildren(plexCollectionId, false)).map(
         (child) => child.id,
       ),
     );

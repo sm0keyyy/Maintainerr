@@ -157,4 +157,20 @@ describe('Leaving soon queue', () => {
     await service.reconcile();
     expect(server.removeFromCollection.mock.calls).toEqual([['9001', 'stray']]);
   });
+
+  it('reads the shelf from Plex itself, past the child cache', async () => {
+    server.getCollectionChildren.mockResolvedValue([
+      { id: '2' } as MediaItem,
+      { id: '4' } as MediaItem,
+    ]);
+    await expect(service.children('9001')).resolves.toEqual(
+      new Set(['2', '4']),
+    );
+    expect(server.getCollectionChildren).toHaveBeenCalledWith('9001', false);
+  });
+
+  it('fails closed when the shelf cannot be read', async () => {
+    server.getCollectionChildren.mockRejectedValue(new Error('Plex 500'));
+    await expect(service.children('9001')).rejects.toThrow('Plex 500');
+  });
 });

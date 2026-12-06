@@ -57,8 +57,10 @@ export interface DeleteNowRequest {
   inventory: MediaItem[];
   checks: ReviewDeleteChecks;
   /**
-   * Runs as the very last step before the arr request; throw to stop the
-   * delete (a ReviewTargetRefused says why).
+   * Runs after the slow reads and planning and immediately before the final
+   * watch/session check, which is the last step before the arr request. Put
+   * any network read here, not after that check. Throw to stop the delete (a
+   * ReviewTargetRefused says why).
    */
   finalCheck?: () => Promise<void>;
 }
@@ -240,6 +242,10 @@ export class ReviewDeleteNowService {
         target.kind,
         arrState.roots,
       );
+      // Any other network read the caller needs comes before the final
+      // watch/session check, so nothing slow sits between that check and the
+      // arr request.
+      await request.finalCheck?.();
       const examined = [...identity.plexIds].sort().join(',');
       identity.plexIds = await request.checks.validateTarget(
         collection,
@@ -252,7 +258,6 @@ export class ReviewDeleteNowService {
           'not-deleted',
           'The Plex copies of the title changed during the final checks',
         );
-      await request.finalCheck?.();
       state.plan = plan;
     };
     let cleanupFailed = false;

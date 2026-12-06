@@ -497,22 +497,40 @@ describe('Immediate review delete', () => {
     expect(arrDelete).not.toHaveBeenCalled();
   });
 
-  it('runs the caller final check last, and stops the delete when it throws', async () => {
+  it('runs the caller final check after the slow work and before the last watch/session check, and stops the delete when it throws', async () => {
     const finalCheck = jest
       .fn()
       .mockRejectedValue(new ReviewTargetRefused('saved', 'taken off the shelf'));
     const result = await service.deleteNow({ ...request(), finalCheck });
-    expect(finalCheck.mock.invocationCallOrder[0]).toBeGreaterThan(
-      checks.validateTarget.mock.invocationCallOrder[1],
-    );
     expect(result.outcome).toMatchObject({
       status: 'saved',
       reason: 'taken off the shelf',
     });
+    // Only the early look ran; the final watch/session check was never reached.
+    expect(checks.validateTarget).toHaveBeenCalledTimes(1);
+    expect(recycleBin.plan).toHaveBeenCalledTimes(1);
     expect(arrDelete).not.toHaveBeenCalled();
-    // Without it the delete goes through.
-    arrDelete.mockClear();
-    await service.deleteNow({ ...request(), finalCheck: jest.fn() });
+  });
+
+  it('leaves no read between the last watch/session check and the arr delete', async () => {
+    const finalCheck = jest.fn().mockResolvedValue(undefined);
+    await service.deleteNow({ ...request(), finalCheck });
+    const lastCheck = checks.validateTarget.mock.invocationCallOrder[1];
+    expect(finalCheck.mock.invocationCallOrder[0]).toBeGreaterThan(
+      recycleBin.plan.mock.invocationCallOrder[0],
+    );
+    expect(finalCheck.mock.invocationCallOrder[0]).toBeLessThan(lastCheck);
+    expect(lastCheck).toBeLessThan(arrDelete.mock.invocationCallOrder[0]);
+    // Everything that reads over the network ran before the last check.
+    for (const read of [
+      getRecycleBin,
+      getRootFolders,
+      getMovies,
+      checks.reviewProtections,
+      stored.getReviewSnapshot,
+    ])
+      for (const at of (read as jest.Mock).mock.invocationCallOrder)
+        expect(at).toBeLessThan(lastCheck);
     expect(arrDelete).toHaveBeenCalledTimes(1);
   });
 

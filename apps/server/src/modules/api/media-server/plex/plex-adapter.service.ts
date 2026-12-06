@@ -520,10 +520,16 @@ export class PlexAdapterService implements IMediaServerService {
     );
   }
 
-  async getCollectionChildren(collectionId: string): Promise<MediaItem[]> {
+  async getCollectionChildren(
+    collectionId: string,
+    useCache = true,
+  ): Promise<MediaItem[]> {
     // Throws on enumeration failure (plexApi rethrows) - [] would read as a
-    // confirmed-empty collection downstream.
-    const children = await this.plexApi.getCollectionChildren(collectionId);
+    // confirmed-empty collection downstream. `useCache = false` reads Plex
+    // itself, past the 5-minute child cache.
+    const children = useCache
+      ? await this.plexApi.getCollectionChildren(collectionId)
+      : await this.plexApi.getCollectionChildren(collectionId, false);
 
     const mappedChildren = children.map(PlexMapper.toMediaItem);
     const idsWithoutProviderIds = mappedChildren

@@ -500,9 +500,11 @@ API (no authentication; restrict access to trusted hosts):
   that is still pending and has its Plex Leaving soon collection, or nothing is
   touched (400). As in the daily job, a title removed from the Plex Leaving
   soon shelf is cancelled and an unreadable shelf leaves it pending; the shelf
-  is read again for each row, before it is claimed and as the last step before
-  its arr request. Returns the per-title outcomes; a title that cannot be
-  checked or deleted stays pending with its reason in its note.
+  is read from Plex itself (past its five-minute cache) again for each row,
+  before it is claimed and just before the final watch and session check,
+  which is the last step before its arr request. Returns the per-title
+  outcomes; a title that cannot be checked or deleted stays pending with its
+  reason in its note.
 - `POST /api/review/leaving-soon/:id/cancel`: pull a pending title back before
   its date and remove it from Plex Leaving soon. Returns 409 once the job has
   started deleting it or it is already resolved.

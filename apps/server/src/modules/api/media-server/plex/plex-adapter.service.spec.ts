@@ -424,6 +424,19 @@ describe('PlexAdapterService', () => {
       expect(children[0].providerIds.tmdb).toEqual(['321']);
     });
 
+    it('reads past the child cache only when asked to', async () => {
+      plexApi.getCollectionChildren.mockResolvedValue([]);
+
+      await service.getCollectionChildren('col123', false);
+      expect(plexApi.getCollectionChildren).toHaveBeenLastCalledWith(
+        'col123',
+        false,
+      );
+
+      await service.getCollectionChildren('col123', true);
+      expect(plexApi.getCollectionChildren).toHaveBeenLastCalledWith('col123');
+    });
+
     it('looks up the ids Plex withheld from the listing in one batch', async () => {
       plexApi.getCollectionChildren.mockResolvedValue([
         createPlexLibraryItem('episode', {
