@@ -1,4 +1,9 @@
-import { ServarrAction } from '@maintainerr/contracts';
+import {
+  ReviewApprovalOutcome,
+  ReviewTitleIdentity,
+  ServarrAction,
+} from '@maintainerr/contracts';
+import { ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Mocked, TestBed } from '@suites/unit';
@@ -28,6 +33,7 @@ import { Collection } from './entities/collection.entities';
 import { CollectionMedia } from './entities/collection_media.entities';
 import { ReviewPending } from './entities/review-pending.entities';
 import { ReviewDeletionJobService } from './review-deletion-job.service';
+import { ReviewDeleteNowService } from './review-delete-now.service';
 import { ReviewLeavingSoonService } from './review-leaving-soon.service';
 import { ReviewProtections } from './review-list';
 import { ReviewWatchActivityService } from './review-watch-activity.service';
@@ -92,6 +98,7 @@ describe('Leaving soon daily job', () => {
   let stored: Mocked<PlexStoredWatchService>;
   let plex: Mocked<PlexApiService>;
   let handler: Mocked<CollectionHandler>;
+  let deleteNow: Mocked<ReviewDeleteNowService>;
   let seerr: Mocked<SeerrApiService>;
   let review: Mocked<CollectionReviewService>;
   let media: Mocked<Repository<CollectionMedia>>;
@@ -170,6 +177,7 @@ describe('Leaving soon daily job', () => {
     // sends the one delete, and reports what Radarr answered.
     arrDelete = jest.fn().mockResolvedValue('deleted');
     handler = unitRef.get(CollectionHandler);
+    deleteNow = unitRef.get(ReviewDeleteNowService);
     handler.handleMedia.mockImplementation(
       async (_collection, _row, _reads, approval) => {
         await approval!.beforeDelete();
@@ -735,6 +743,201 @@ describe('Leaving soon daily job', () => {
         row,
         'Waiting: Plex Leaving soon unread: Plex 500',
       );
+    });
+  });
+
+  describe('delete now: titles approved before approval deleted at once', () => {
+    const target = {
+      kind: 'radarr',
+      settingsId: 1,
+      id: 42,
+      providerId: 603,
+      path: '/data/library/movies/The Matrix (1999)',
+      addedAt: '2020-01-01T00:00:00.000Z',
+    };
+    const binFolder = '/data/recycle-bin/radarr/The Matrix (1999)';
+    const answer = (
+      identity: ReviewTitleIdentity,
+      overrides: Partial<ReviewApprovalOutcome>,
+    ): ReviewApprovalOutcome => ({
+      ...identity,
+      status: 'deleted',
+      reason: null,
+      arrDeleted: true,
+      seerr: 'cleared',
+      purgedFolder: binFolder,
+      at: '2026-12-05T12:00:00.000Z',
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      deleteNow.deleteNow.mockImplementation(async ({ identity }) => ({
+        kind: 'deleted',
+        outcome: answer(identity, {}),
+      }));
+    });
+
+    it('runs a pending row through the immediate path without waiting for its date', async () => {
+      const row = pendingRow({ deleteAt: new Date(now.getTime() + 9 * day) });
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+
+      const result = await job.deletePendingNow();
+
+      expect(result.items).toEqual([
+        expect.objectContaining({ id: '777', status: 'deleted' }),
+      ]);
+      expect(leavingSoon.transition).toHaveBeenNthCalledWith(
+        1,
+        row,
+        'pending',
+        'deleting',
+      );
+      const [request] = deleteNow.deleteNow.mock.calls[0];
+      expect(request.target).toEqual(target);
+      expect(request.collection).toBe(collection);
+      expect(request.membership).toBe(membership);
+      expect(request.inventory).toEqual([plexCopy]);
+      expect(request.checks).toBe(review);
+      expect(leavingSoon.transition).toHaveBeenLastCalledWith(
+        row,
+        'deleting',
+        'deleted',
+        {
+          note: `Deleted permanently through Radarr; removed ${binFolder} from the recycle bin; Seerr cleared`,
+          seerr: 'cleared',
+        },
+      );
+      expect(leavingSoon.removeFromPlex).toHaveBeenCalledWith('9001', '777');
+      expect(leavingSoon.reconcile).toHaveBeenCalled();
+      // Not the 14 day route: no Plex collection check, no recycle-bin gate.
+      expect(handler.handleMedia).not.toHaveBeenCalled();
+      expect(leavingSoon.children).not.toHaveBeenCalled();
+      expect(getRecycleBin).not.toHaveBeenCalled();
+    });
+
+    it('reads the Plex inventory once for the whole run', async () => {
+      leavingSoon.pendingRows.mockResolvedValue([
+        pendingRow(),
+        pendingRow({ id: 11, mediaServerId: '778' }),
+      ]);
+      await job.deletePendingNow();
+      expect(review.inventory).toHaveBeenCalledTimes(1);
+      expect(deleteNow.deleteNow).toHaveBeenCalledTimes(2);
+    });
+
+    it('ends a protected title as saved and takes it off Plex', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      deleteNow.deleteNow.mockImplementation(async ({ identity }) => ({
+        kind: 'saved',
+        outcome: answer(identity, {
+          status: 'saved',
+          reason: 'On a watchlist',
+          arrDeleted: false,
+          seerr: null,
+          purgedFolder: null,
+        }),
+      }));
+      const result = await job.deletePendingNow();
+      expect(result.items[0]).toMatchObject({
+        status: 'saved',
+        reason: 'On a watchlist',
+      });
+      expect(leavingSoon.release).toHaveBeenCalledWith(
+        row,
+        'saved',
+        'On a watchlist',
+        'deleting',
+      );
+      expect(leavingSoon.removeFromPlex).not.toHaveBeenCalled();
+    });
+
+    it('records a cleanup failure after the arr delete and still drops the Plex entry', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      deleteNow.deleteNow.mockImplementation(async ({ identity }) => ({
+        kind: 'cleanup-failed',
+        outcome: answer(identity, {
+          status: 'failed',
+          reason: 'Deleted from Radarr, but cleanup failed: folder missing',
+          purgedFolder: null,
+        }),
+      }));
+      await job.deletePendingNow();
+      expect(leavingSoon.transition).toHaveBeenLastCalledWith(
+        row,
+        'deleting',
+        'deleted-with-cleanup-failure',
+        {
+          note: 'Deleted from Radarr, but cleanup failed: folder missing',
+          seerr: 'cleared',
+        },
+      );
+      expect(leavingSoon.removeFromPlex).toHaveBeenCalledWith('9001', '777');
+    });
+
+    it('keeps a title pending when the delete could not start', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      deleteNow.deleteNow.mockImplementation(async ({ identity }) => ({
+        kind: 'transient',
+        outcome: answer(identity, {
+          status: 'failed',
+          reason: 'recycle bin /data/recycle-bin/radarr is not readable here',
+          arrDeleted: false,
+          seerr: null,
+          purgedFolder: null,
+        }),
+      }));
+      await job.deletePendingNow();
+      expect(leavingSoon.transition).toHaveBeenLastCalledWith(
+        row,
+        'deleting',
+        'pending',
+        {
+          note: 'Waiting: recycle bin /data/recycle-bin/radarr is not readable here',
+        },
+      );
+      expect(leavingSoon.removeFromPlex).not.toHaveBeenCalled();
+    });
+
+    it('ends a title that left the review collection as not deleted', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      media.findOne.mockResolvedValue(null);
+      const result = await job.deletePendingNow();
+      expect(result.items[0].status).toBe('failed');
+      expect(leavingSoon.release).toHaveBeenCalledWith(
+        row,
+        'not-deleted',
+        'Not deleted: no longer in the review collection',
+      );
+      expect(deleteNow.deleteNow).not.toHaveBeenCalled();
+    });
+
+    it('goes on with the next title after one throws', async () => {
+      leavingSoon.pendingRows.mockResolvedValue([
+        pendingRow(),
+        pendingRow({ id: 11, mediaServerId: '778' }),
+      ]);
+      deleteNow.deleteNow.mockRejectedValueOnce(new Error('database locked'));
+      const result = await job.deletePendingNow();
+      expect(result.items.map((item) => item.status)).toEqual([
+        'failed',
+        'deleted',
+      ]);
+      expect(result.items[0].reason).toBe('database locked');
+    });
+
+    it('refuses while a rule or collection run holds the lock', async () => {
+      const locked = await TestBed.solitary(ReviewDeletionJobService).compile();
+      locked.unitRef.get(ExecutionLockService).tryAcquire.mockReturnValue(null);
+      await expect(locked.unit.deletePendingNow()).rejects.toThrow(
+        ConflictException,
+      );
+      expect(
+        locked.unitRef.get(ReviewLeavingSoonService).pendingRows,
+      ).not.toHaveBeenCalled();
     });
   });
 });

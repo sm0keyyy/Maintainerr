@@ -53,8 +53,8 @@ export interface CollectionReview {
 export type ReviewArrOutcome = 'deleted' | 'not-deleted' | 'uncertain'
 
 /**
- * `scheduled`: approval put the title in Plex "Leaving soon"; the arr delete
- * runs at `deleteAt` unless someone watches it or the approval is cancelled.
+ * `scheduled` appears on old audit records only: approval used to put the
+ * title in Plex "Leaving soon" with a delete date. It now deletes at once.
  */
 export type ReviewDeletionStatus =
   ReviewArrOutcome | 'deleted-with-cleanup-failure' | 'scheduled'
@@ -76,19 +76,38 @@ export type ReviewSeerrOutcome =
 
 export interface ReviewDeletionResult extends ReviewTitleIdentity {
   status: ReviewDeletionStatus
-  /** Set on the scheduled delete's audit record. */
   providerId?: number
   path?: string
   seerr?: ReviewSeerrOutcome
+  /** The folder removed from the arr recycle bin; absent when none applied. */
+  purgedFolder?: string
+  /** Why the recycle bin folder was not removed after the arr delete. */
+  purgeError?: string
   at?: string
 }
 
-export interface ReviewApprovalItem extends ReviewDeletionResult {
-  deleteAt: string
+/**
+ * What approving one title did. `deleted`: gone from the arr with its files,
+ * its recycle bin folder and its Seerr entry. `saved`: a protection applied
+ * (recent watch, playing, request, watchlist, exclusion); nothing was deleted.
+ * `failed`: not deleted, or deleted from the arr but not fully cleaned up
+ * (`arrDeleted` tells which); `reason` says why.
+ */
+export type ReviewApprovalOutcomeStatus = 'deleted' | 'saved' | 'failed'
+
+export interface ReviewApprovalOutcome extends ReviewTitleIdentity {
+  status: ReviewApprovalOutcomeStatus
+  reason: string | null
+  /** True once the arr delete request succeeded, whatever followed. */
+  arrDeleted: boolean
+  seerr: ReviewSeerrOutcome | null
+  /** The folder removed from the arr recycle bin; null when none applied. */
+  purgedFolder: string | null
+  at: string
 }
 
 export interface ReviewApprovalResult {
-  items: ReviewApprovalItem[]
+  items: ReviewApprovalOutcome[]
 }
 
 /** Days a title stays in Plex "Leaving soon" before the arr delete. */

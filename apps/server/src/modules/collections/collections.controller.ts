@@ -611,14 +611,20 @@ export class CollectionsController {
       release();
     }
 
-    // A review-required collection never deletes here. A stock Delete does
-    // what ticking the title on the review page does: approve() re-takes the
-    // lock, re-runs every review safety check, and schedules the title into
-    // Leaving soon. An ineligible title is refused with approve()'s error.
+    // A review-required collection never runs its scheduled action here. A
+    // stock Delete does what ticking the title on the review page does:
+    // approve() re-takes the lock, re-runs every review safety check and
+    // deletes the title permanently now. An ineligible title is refused with
+    // approve()'s error; a title a protection saved, or that failed, is
+    // reported as a conflict with its reason.
     if (reviewRequired) {
-      await this.reviewService.approve(request.collectionId, [
-        request.mediaId,
-      ]);
+      const { items } = await this.reviewService.approve(
+        request.collectionId,
+        [request.mediaId],
+      );
+      const refused = items.find((item) => item.status !== 'deleted');
+      if (refused)
+        throw new ConflictException(`${refused.title}: ${refused.reason}`);
     }
   }
 

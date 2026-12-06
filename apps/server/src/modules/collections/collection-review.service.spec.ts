@@ -5,11 +5,8 @@ import { Exclusion } from '../rules/entities/exclusion.entities';
 import { CollectionReviewService } from './collection-review.service';
 import { Collection } from './entities/collection.entities';
 import { CollectionMedia } from './entities/collection_media.entities';
-import { ReviewPending } from './entities/review-pending.entities';
-import {
-  LeavingSoonEntry,
-  ReviewLeavingSoonService,
-} from './review-leaving-soon.service';
+import { ReviewDeleteNowService } from './review-delete-now.service';
+import { ReviewLeavingSoonService } from './review-leaving-soon.service';
 import { PlexApiService } from '../api/plex-api/plex-api.service';
 import { PlexStoredWatchService } from '../api/plex-api/plex-stored-watch.service';
 import { SeerrApiService } from '../api/seerr-api/seerr-api.service';
@@ -45,6 +42,7 @@ describe('Collection review', () => {
   );
   let service: CollectionReviewService;
   let leavingSoon: Mocked<ReviewLeavingSoonService>;
+  let deleteNow: Mocked<ReviewDeleteNowService>;
   let stored: Mocked<PlexStoredWatchService>;
   let plex: Mocked<PlexApiService>;
   let getMovie: jest.Mock;
@@ -68,26 +66,19 @@ describe('Collection review', () => {
       .find.mockResolvedValue([]);
     leavingSoon = unitRef.get(ReviewLeavingSoonService);
     leavingSoon.activeIds.mockResolvedValue(new Set());
-    leavingSoon.schedule.mockImplementation(
-      async (_collection, entries: LeavingSoonEntry[]) =>
-        entries.map((entry, index) =>
-          Object.assign(new ReviewPending(), {
-            id: index + 1,
-            mediaServerId: entry.mediaServerId,
-            title: entry.title,
-            year: entry.year,
-            sizeBytes: entry.sizeBytes,
-            plexIds: entry.plexIds,
-            arrService: entry.target.kind,
-            arrSettingsId: entry.target.settingsId,
-            arrId: entry.target.id,
-            providerId: entry.target.providerId,
-            path: entry.target.path,
-            approvedAt: new Date('2026-11-24T12:00:00Z'),
-            deleteAt: new Date('2026-12-08T12:00:00Z'),
-          }),
-        ),
-    );
+    deleteNow = unitRef.get(ReviewDeleteNowService);
+    deleteNow.deleteNow.mockImplementation(async ({ identity }) => ({
+      kind: 'deleted',
+      outcome: {
+        ...identity,
+        status: 'deleted',
+        reason: null,
+        arrDeleted: true,
+        seerr: 'cleared',
+        purgedFolder: `/data/recycle-bin/radarr/${identity.id}`,
+        at: '2026-12-05T12:00:00.000Z',
+      },
+    }));
     stored = unitRef.get(PlexStoredWatchService);
     stored.getWatchers.mockReturnValue([
       { userId: '2', name: 'Other user', lastWatchedAt: old },
@@ -194,48 +185,78 @@ describe('Collection review', () => {
       watchers: [{ userId: '2', name: 'Other user', lastWatchedAt: old }],
     });
   });
-  it('schedules exactly two of five into Leaving soon and deletes nothing', async () => {
+  it('deletes exactly two of five at once and schedules nothing', async () => {
     await expect(service.approve(7, ['2', '4'])).resolves.toEqual({
       items: [
         expect.objectContaining({
           id: '2',
-          status: 'scheduled',
+          status: 'deleted',
           arrId: 2,
           sizeBytes: 2000,
           plexIds: ['2'],
-          deleteAt: '2026-12-08T12:00:00.000Z',
+          arrDeleted: true,
+          purgedFolder: '/data/recycle-bin/radarr/2',
         }),
-        expect.objectContaining({ id: '4', status: 'scheduled' }),
+        expect.objectContaining({ id: '4', status: 'deleted' }),
       ],
     });
-    expect(leavingSoon.schedule).toHaveBeenCalledTimes(1);
-    const [scheduledCollection, entries] = leavingSoon.schedule.mock.calls[0];
-    expect(scheduledCollection).toBe(collection);
-    expect(entries.map((entry) => [entry.mediaServerId, entry.target])).toEqual(
-      ['2', '4'].map((id) => [
-        id,
-        {
-          kind: 'radarr',
-          settingsId: 1,
-          id: Number(id),
-          providerId: Number(id),
-          path: `/movies/${id}`,
-          addedAt: old,
-        },
-      ]),
+    expect(deleteNow.deleteNow).toHaveBeenCalledTimes(2);
+    const requests = deleteNow.deleteNow.mock.calls.map(([request]) => request);
+    expect(requests.map((request) => request.membership.mediaServerId)).toEqual(
+      ['2', '4'],
     );
-    expect(collectionService.addLogRecord).toHaveBeenCalledWith(
-      collection,
-      expect.stringContaining('scheduled'),
-      expect.anything(),
-      expect.objectContaining({
-        type: 'review_deletion',
-        data: expect.objectContaining({ id: '2', status: 'scheduled' }),
-      }),
+    expect(requests.map((request) => request.target)).toEqual(
+      ['2', '4'].map((id) => ({
+        kind: 'radarr',
+        settingsId: 1,
+        id: Number(id),
+        providerId: Number(id),
+        path: `/movies/${id}`,
+        addedAt: old,
+      })),
     );
-    leavingSoon.schedule.mockClear();
+    for (const request of requests) {
+      expect(request.collection).toBe(collection);
+      expect(request.checks).toBe(service);
+      // The identity carries no arr target, so it can be audited as is.
+      expect(request.identity).not.toHaveProperty('target');
+    }
+    deleteNow.deleteNow.mockClear();
     await expect(service.approve(7, ['1', 'unknown'])).rejects.toThrow();
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
+  });
+  it('reports a protected and a failed title and still deletes the rest', async () => {
+    deleteNow.deleteNow.mockImplementation(async ({ identity }) => ({
+      kind: identity.id === '2' ? 'saved' : 'transient',
+      outcome: {
+        ...identity,
+        status: identity.id === '2' ? 'saved' : 'failed',
+        reason: identity.id === '2' ? 'On a watchlist' : 'Radarr unreadable',
+        arrDeleted: false,
+        seerr: null,
+        purgedFolder: null,
+        at: '2026-12-05T12:00:00.000Z',
+      },
+    }));
+    deleteNow.deleteNow.mockImplementationOnce(async ({ identity }) => ({
+      kind: 'deleted',
+      outcome: {
+        ...identity,
+        status: 'deleted',
+        reason: null,
+        arrDeleted: true,
+        seerr: 'cleared',
+        purgedFolder: '/data/recycle-bin/radarr/1',
+        at: '2026-12-05T12:00:00.000Z',
+      },
+    }));
+    const { items } = await service.approve(7, ['1', '2', '3']);
+    expect(items.map((item) => [item.id, item.status, item.reason])).toEqual([
+      ['1', 'deleted', null],
+      ['2', 'saved', 'On a watchlist'],
+      ['3', 'failed', 'Radarr unreadable'],
+    ]);
+    expect(deleteNow.deleteNow).toHaveBeenCalledTimes(3);
   });
   it('names the title whose fresh per-title check fails', async () => {
     let reads = 0;
@@ -250,14 +271,14 @@ describe('Collection review', () => {
     await expect(service.approve(7, ['2', '4'])).rejects.toThrow(
       /"Movie 4" failed its fresh check/,
     );
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
   it('refuses a title that is already leaving soon', async () => {
     leavingSoon.activeIds.mockResolvedValue(new Set(['4']));
     await expect(service.approve(7, ['2', '4'])).rejects.toThrow(
       'already leaving soon',
     );
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
   it('never admits another account recent stored view, a recent file, or an unread watch state', async () => {
     stored.getWatchers.mockImplementation((id: string) => {
@@ -283,12 +304,12 @@ describe('Collection review', () => {
     });
     await expect(service.list(7)).rejects.toThrow();
     await expect(service.approve(7, ['4'])).rejects.toThrow();
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
   it('fails closed when the strict Plex session read fails', async () => {
     plex.getActiveSessions.mockRejectedValue(new Error('Plex unavailable'));
     await expect(service.approve(7, ['2'])).rejects.toThrow();
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -299,7 +320,7 @@ describe('Collection review', () => {
     Object.assign(collection, settings);
     try {
       await expect(service.approve(7, ['2'])).rejects.toThrow();
-      expect(leavingSoon.schedule).not.toHaveBeenCalled();
+      expect(deleteNow.deleteNow).not.toHaveBeenCalled();
     } finally {
       Object.assign(collection, original);
     }
@@ -312,7 +333,7 @@ describe('Collection review', () => {
       movieFile: { dateAdded: old },
     });
     await expect(service.approve(7, ['2'])).rejects.toThrow();
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
 
   it('rejects two selected ids resolving to one canonical arr target', async () => {
@@ -323,7 +344,7 @@ describe('Collection review', () => {
       movieFile: { dateAdded: old },
     }));
     await expect(service.approve(7, ['2', '4'])).rejects.toThrow();
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
   it('protects an unselected Plex copy mapped to the same physical arr target', async () => {
     const original = plex.getMetadataBatch.getMockImplementation()!;
@@ -345,7 +366,7 @@ describe('Collection review', () => {
       (await service.list(7)).candidates.map((item) => item.id),
     ).not.toContain('2');
     await expect(service.approve(7, ['2'])).rejects.toThrow();
-    expect(leavingSoon.schedule).not.toHaveBeenCalled();
+    expect(deleteNow.deleteNow).not.toHaveBeenCalled();
   });
   // The Leaving soon job runs validateTarget at the arr delete boundary.
   it.each(['watch', 'replacement import'])(

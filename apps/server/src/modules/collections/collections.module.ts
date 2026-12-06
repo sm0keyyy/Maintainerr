@@ -26,6 +26,7 @@ import { CollectionMediaRuleRemoval } from './entities/collection_media_rule_rem
 import { RecentlyHandledMediaService } from './recently-handled-media.service';
 import { CollectionReviewService } from './collection-review.service';
 import { ReviewPending } from './entities/review-pending.entities';
+import { ReviewDeleteNowService } from './review-delete-now.service';
 import { ReviewDeletionJobService } from './review-deletion-job.service';
 import { ReviewLeavingSoonController } from './review-leaving-soon.controller';
 import { ReviewLeavingSoonService } from './review-leaving-soon.service';
@@ -60,6 +61,7 @@ import { ReviewWatchActivityService } from './review-watch-activity.service';
     ReviewLeavingSoonService,
     ReviewWatchActivityService,
     ReviewDeletionJobService,
+    ReviewDeleteNowService,
     CollectionWorkerService,
     CollectionLogCleanerService,
     CollectionHandler,

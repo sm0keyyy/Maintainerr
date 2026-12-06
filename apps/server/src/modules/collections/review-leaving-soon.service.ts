@@ -1,6 +1,5 @@
 import {
   LEAVING_SOON_DAYS,
-  MediaItemType,
   ReviewPendingItem,
   ReviewPendingStatus,
 } from '@maintainerr/contracts';
@@ -13,22 +12,10 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
 import { MediaServerFactory } from '../api/media-server/media-server.factory';
 import { MaintainerrLogger } from '../logging/logs.service';
-import { ReviewTarget } from '../actions/review-deletion';
-import { Collection } from './entities/collection.entities';
 import { ReviewPending } from './entities/review-pending.entities';
 
 export const LEAVING_SOON_TITLE = 'Leaving soon';
-const DAY_MS = 86400000;
 const ACTIVE: ReviewPendingStatus[] = ['pending', 'deleting'];
-
-export interface LeavingSoonEntry {
-  mediaServerId: string;
-  title: string;
-  year: number | null;
-  sizeBytes: number;
-  plexIds: string[];
-  target: ReviewTarget;
-}
 
 export const toPendingItem = (row: ReviewPending): ReviewPendingItem => ({
   id: row.id,
@@ -50,9 +37,9 @@ export const toPendingItem = (row: ReviewPending): ReviewPendingItem => ({
 });
 
 /**
- * Owns the approved-title queue and the Plex "Leaving soon" collection that
- * shows it to every user. It never deletes media; the deletion job does, and
- * only for rows still pending at their date.
+ * Owns the queue of titles approved before approval deleted at once, and the
+ * Plex "Leaving soon" collection that shows it to every user. New approvals
+ * no longer enter it. It never deletes media; the deletion job does.
  */
 @Injectable()
 export class ReviewLeavingSoonService {
@@ -141,132 +128,11 @@ export class ReviewLeavingSoonService {
     return cancelled;
   }
 
-  /**
-   * Finds or creates the library's "Leaving soon" collection and promotes it
-   * to Library recommended, the owner's Home and every shared user's Home. A
-   * failure throws before any title is added, so an approval never schedules a
-   * delete that other users cannot see.
-   */
-  private async plexCollection(
-    libraryId: string,
-    type: MediaItemType,
-  ): Promise<string> {
-    const server = await this.mediaServerFactory.getService();
-    const found = (await server.getCollections(libraryId, false)).filter(
-      (collection) => collection.title === LEAVING_SOON_TITLE,
-    );
-    if (found.length > 1)
-      throw new ConflictException(
-        `Plex library ${libraryId} has more than one "${LEAVING_SOON_TITLE}" collection`,
-      );
-    const id =
-      found[0]?.id ??
-      (
-        await server.createCollection({
-          libraryId,
-          title: LEAVING_SOON_TITLE,
-          type,
-          summary: this.summary(null),
-        })
-      ).id;
-    await server.updateCollectionVisibility({
-      libraryId,
-      collectionId: id,
-      recommended: true,
-      ownHome: true,
-      sharedHome: true,
-    });
-    return id;
-  }
-
   private summary(next: Date | null): string {
     const base = `Titles here leave the server ${LEAVING_SOON_DAYS} days after they are added. Watch one to keep it.`;
     return next
       ? `${base} Next removal: ${next.toISOString().slice(0, 10)}.`
       : base;
-  }
-
-  /**
-   * Adds each title to Plex "Leaving soon" and records it as pending. All or
-   * nothing: when Plex or the database refuses one title, the titles already
-   * scheduled by this call are cancelled again, so no title is ever deleted
-   * without having been shown. A cancel that fails is named in the error.
-   */
-  async schedule(
-    collection: Collection,
-    entries: LeavingSoonEntry[],
-    now = new Date(),
-  ): Promise<ReviewPending[]> {
-    const libraryId = String(collection.libraryId);
-    const plexCollectionId = await this.plexCollection(
-      libraryId,
-      collection.type,
-    );
-    const server = await this.mediaServerFactory.getService();
-    const deleteAt = new Date(now.getTime() + LEAVING_SOON_DAYS * DAY_MS);
-    const saved: ReviewPending[] = [];
-    try {
-      for (const entry of entries) {
-        try {
-          await server.addToCollection(plexCollectionId, entry.mediaServerId);
-          saved.push(
-            await this.pending.save(
-              this.pending.create({
-                collectionId: collection.id,
-                mediaServerId: entry.mediaServerId,
-                title: entry.title,
-                year: entry.year,
-                arrService: entry.target.kind,
-                arrSettingsId: entry.target.settingsId,
-                arrId: entry.target.id,
-                providerId: entry.target.providerId,
-                path: entry.target.path,
-                addedAt: entry.target.addedAt,
-                sizeBytes: entry.sizeBytes,
-                plexIds: entry.plexIds,
-                libraryId,
-                plexCollectionId,
-                approvedAt: now,
-                deleteAt,
-                status: 'pending',
-                resolvedAt: null,
-                note: null,
-                seerr: null,
-              }),
-            ),
-          );
-        } catch (error) {
-          await this.removeFromPlex(plexCollectionId, entry.mediaServerId);
-          throw error;
-        }
-      }
-    } catch (error) {
-      const leftOver: string[] = [];
-      for (const row of saved) {
-        try {
-          if (
-            !(await this.release(
-              row,
-              'cancelled',
-              'Approval failed: another title in the same approval was refused',
-            ))
-          )
-            leftOver.push(row.title);
-        } catch (rollback) {
-          this.logger.error(
-            `Could not roll back the approval of ${row.title} (row ${row.id}): ${rollback instanceof Error ? rollback.message : String(rollback)}`,
-          );
-          leftOver.push(row.title);
-        }
-      }
-      if (leftOver.length)
-        throw new Error(
-          `${error instanceof Error ? error.message : String(error)}; still pending after a failed rollback: ${leftOver.join(', ')}. Cancel them on the Leaving soon list.`,
-        );
-      throw error;
-    }
-    await this.refreshSummary(libraryId, plexCollectionId);
-    return saved;
   }
 
   /**

@@ -157,7 +157,7 @@ msgid "{count, plural, one {# year} other {# years}}"
 msgstr "{count, plural, other {# 年}}"
 
 #: src/pages/CollectionReviewPage.tsx
-msgid "{count} titles, {size}. They go to a 'Leaving soon' row in Plex for 14 days. Anyone watching one keeps it. The rest are deleted, with 7 days to undo."
+msgid "{count} titles, {size}. They are deleted permanently now: Radarr or Sonarr remove the files and their recycle bin folder is emptied, so there is no undo. A title someone watched, requested or put on a watchlist is kept instead, and the result is shown here."
 msgstr ""
 
 #: src/components/Settings/About/Releases/index.tsx
@@ -903,10 +903,6 @@ msgstr "已設定"
 msgid "Confirm Global Exclusion"
 msgstr "確認全域排除"
 
-#: src/pages/CollectionReviewPage.tsx
-msgid "Confirm move"
-msgstr ""
-
 #: src/components/Common/MediaActionModal.tsx
 msgid "Confirm Removal From Every Collection"
 msgstr "確認從所有收藏集移除"
@@ -989,6 +985,10 @@ msgid "Could not clear the stored poster"
 msgstr "無法清除已儲存的海報"
 
 #: src/pages/CollectionReviewPage.tsx
+msgid "Could not delete the titles. Reload the review before trying again."
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
 msgid "Could not enable review mode. Try again after the current rule or collection run."
 msgstr ""
 
@@ -1031,10 +1031,6 @@ msgstr "無法載入集數"
 #: src/components/Common/MediaActionModal.tsx
 msgid "Could not load the seasons"
 msgstr "無法載入季度"
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Could not move the titles. Reload the review before trying again."
-msgstr ""
 
 #: src/components/Rules/RuleGroup/AddModal/CollectionPosterPicker.tsx
 msgid "Could not upload poster - check that the file is a valid image"
@@ -1201,6 +1197,18 @@ msgstr "刪除賽事檔案"
 msgid "Delete Latest"
 msgstr "最晚刪除的優先"
 
+#: src/pages/CollectionReviewPage.tsx
+msgid "Delete now"
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
+msgid "Delete permanently"
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
+msgid "Delete permanently now"
+msgstr ""
+
 #: src/components/Common/MediaLibrarySortControl.tsx
 msgid "Delete Soonest"
 msgstr "最早刪除的優先"
@@ -1238,15 +1246,15 @@ msgid "Delete this show"
 msgstr "刪除此影集"
 
 #: src/pages/CollectionReviewPage.tsx
-msgid "Deleted"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Deleted; cleanup failed"
+msgid "Deleted permanently"
 msgstr ""
 
 #: src/components/Collection/LeavingSoonBadge.tsx
 msgid "Deleting now"
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
+msgid "Deleting..."
 msgstr ""
 
 #: src/components/Collection/CollectionDetail/CollectionInfo/index.tsx
@@ -2184,6 +2192,10 @@ msgstr "日誌保留月數必須為整數"
 msgid "Keep logs for months*"
 msgstr "日誌保留月數 *"
 
+#: src/pages/CollectionReviewPage.tsx
+msgid "Kept, not deleted: {reason}"
+msgstr ""
+
 #: src/components/Collection/CollectionDetail/CollectionInfo/CollectionLogsTable.tsx
 msgid "Label"
 msgstr "標籤"
@@ -2237,14 +2249,6 @@ msgstr "不設定則使用預設海報範本"
 #: src/components/Rules/RuleGroup/AddModal/index.tsx
 msgid "Leave unset to use the default title card template"
 msgstr "不設定則使用預設標題卡範本"
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Leaving soon until {date}; watching it keeps it"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Leaving soon; watching it keeps it"
-msgstr ""
 
 #: src/components/Collection/LeavingSoonBadge.tsx
 msgid "Leaving soon: deleted on {date} unless someone watches it"
@@ -2561,10 +2565,6 @@ msgstr "各執行個體的掛載點"
 msgid "Move down"
 msgstr "向下移動"
 
-#: src/pages/CollectionReviewPage.tsx
-msgid "Move to Leaving soon"
-msgstr ""
-
 #: src/components/OverlayEditor/LayerPanel.tsx
 msgid "Move up"
 msgstr "向上移動"
@@ -2585,10 +2585,6 @@ msgstr "電影"
 #: src/components/StorageMetrics/index.tsx
 msgid "Movies handled"
 msgstr "已處理電影數"
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Moving to Leaving soon..."
-msgstr ""
 
 #: src/components/OverlayEditor/PropertiesPanel.tsx
 msgid "N days text"
@@ -2856,7 +2852,7 @@ msgid "Not Contains (Partial list match)"
 msgstr "不包含（清單部分相符）"
 
 #: src/pages/CollectionReviewPage.tsx
-msgid "Not deleted"
+msgid "Not deleted: {reason}"
 msgstr ""
 
 #: src/components/Rules/Rule/RuleCreator/RuleInput/index.tsx
@@ -2978,10 +2974,6 @@ msgstr "選項"
 #: src/components/VersionStatus/index.tsx
 msgid "Out of Date"
 msgstr "版本過舊"
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Outcome uncertain; reload and review before trying again"
-msgstr ""
 
 #: src/components/Collection/CollectionDetail/CollectionInfo/index.tsx
 #: src/components/Collection/CollectionDetail/TestMediaItem/index.tsx

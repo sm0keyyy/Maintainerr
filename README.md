@@ -322,13 +322,37 @@ All new collections require review, and upgrading migrates every existing
 collection to review before scheduled workers start. Ordinary settings saves
 cannot disable that gate. Unsupported media types remain non-destructive.
 Nothing is selected initially. Select titles and confirm the count, total size
-and exact titles. Approval never deletes: it puts the titles in a Plex
-**Leaving soon** collection for 14 days (see below). Approval requires
-whole-title **Delete** in Radarr or Sonarr with **Add list exclusions** turned
-off, so a later Seerr request can bring a title back; all other actions remain
-disabled.
+and exact titles. Approval deletes them permanently, right now (see "Approval
+deletes now"). Approval requires whole-title **Delete** in Radarr or Sonarr
+with **Add list exclusions** turned off, so a later Seerr request can bring a
+title back; all other actions remain disabled.
 
-## Leaving soon
+## Approval deletes now
+
+Confirming a review deletes the ticked titles permanently and immediately. They
+do not enter Plex Leaving soon, and the arr recycle bin does not keep them: the
+Leaving soon collection and the recycle bin are for automated removals only.
+Each title goes through the same protected path as the daily job below, minus
+the 14-day wait: fresh identity and arr-target binding, the 365-day watch and
+age window, current sessions, exclusions, partly watched, and the Seerr
+request and watchlist protections. A protected title is reported `saved` with
+its reason and nothing is deleted. Otherwise Radarr or Sonarr delete it with
+its files and without an import-list exclusion, its Seerr entry is cleared,
+the outcome is audited, and Plex rescans the folder. Titles are processed one
+after another; one that fails does not stop the rest.
+
+The arr moves the title's folder into its recycle bin when one is set. Right
+after that, only that folder, `<recycle bin>/<title folder name>`, is removed
+from the bin so the space frees at once. The container must see the recycle
+bin at the path the arr reports (for example mount the host recycle bin at
+`/data/recycle-bin`). The bin must lie inside `REVIEW_RECYCLE_BIN_ROOT`
+(default `/data/recycle-bin`); the title folder must be a plain directory
+directly inside it. Before the arr delete, a bin that is outside that root,
+unreadable here (not mounted), or already holds a folder with the title's
+name stops the delete and nothing is removed. After it, a missing moved folder
+is reported as a failure (`arrDeleted: true`) and nothing else is removed.
+
+## Leaving soon (titles approved earlier)
 
 Each approved title goes into a Plex collection named `Leaving soon` in its
 library, promoted to Library recommended, the owner's Home and every shared
@@ -430,20 +454,26 @@ API (no authentication; restrict access to trusted hosts):
   arr target. Duplicate targets, conflicting cached identities and titles
   already leaving soon reject the selection. Every current Plex movie/show
   mapping to the target is checked, including copies outside this collection.
-  Maximum 500 distinct ids. Nothing is deleted: response `items` include
-  captured title/year/size, arr identity, affected Plex ids, status `scheduled`
-  and `deleteAt`. Each approval is audited in the collection log.
-  At the delete date the job repeats the fresh watch, age and strict session
-  checks immediately before each arr request. Approved DELETE requests have
-  transport retries disabled. A network error, HTTP 5xx or 429 leaves an
-  uncertain outcome. The arr outcome is recorded immediately after the request,
-  before collection/request cleanup. A later cleanup failure adds a separate
-  audit entry without erasing the confirmed deletion. Review deletion never
-  removes download-client torrents or their data.
+  Maximum 500 distinct ids. Each title is then deleted permanently, right now
+  (see "Approval deletes now"). Response `items` hold, per title, captured
+  title/year/size, arr identity and affected Plex ids, plus `status`
+  (`deleted`, `saved` or `failed`), `reason`, `arrDeleted`, `seerr` and the
+  `purgedFolder` removed from the recycle bin. Every delete is audited in the
+  collection log. Approved DELETE requests have transport retries disabled. A
+  network error, HTTP 5xx or 429 leaves an uncertain outcome. The arr outcome
+  is recorded immediately after the request, before collection/request
+  cleanup. A later cleanup failure adds a separate audit entry without erasing
+  the confirmed deletion. Review deletion never removes download-client
+  torrents or their data.
 - `POST /api/collections/:id/review/notify`: prepare and notify a review now.
-- `GET /api/review/leaving-soon[?collectionId=1][&all=true]`: titles pending
-  or being deleted, soonest first; `all=true` adds saved, cancelled, deleted
-  and failed rows with their notes and Seerr outcome.
+- `GET /api/review/leaving-soon[?collectionId=1][&all=true]`: titles approved
+  before approval deleted at once and still pending or being deleted, soonest
+  first; `all=true` adds saved, cancelled, deleted and failed rows with their
+  notes and Seerr outcome.
+- `POST /api/review/leaving-soon/delete-now`: delete every such pending title
+  now through the immediate path, under the rules and collections lock (409
+  while a run holds it). Returns the per-title outcomes; a title that cannot be
+  checked or deleted stays pending with its reason in its note.
 - `POST /api/review/leaving-soon/:id/cancel`: pull a pending title back before
   its date and remove it from Plex Leaving soon. Returns 409 once the job has
   started deleting it or it is already resolved.

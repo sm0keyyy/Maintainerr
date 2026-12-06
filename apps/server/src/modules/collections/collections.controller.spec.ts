@@ -313,7 +313,7 @@ describe('CollectionsController', () => {
     expect(Number(movieAction.context.id)).toBe(12345);
   });
 
-  it('schedules a stock Delete on a review-required collection into Leaving soon, rechecked under the lock', async () => {
+  it('deletes a stock Delete on a review-required collection at once, rechecked under the lock', async () => {
     const collection = createCollection();
     const media = createCollectionMedia(collection);
     const release = jest.fn();
@@ -337,6 +337,30 @@ describe('CollectionsController', () => {
       media.mediaServerId,
     ]);
     expect(collectionHandler.handleMedia).not.toHaveBeenCalled();
+  });
+
+  it('reports a stock Delete that a protection saved', async () => {
+    const collection = { ...createCollection(), reviewRequired: true };
+    const media = createCollectionMedia(collection);
+    executionLock.tryAcquire.mockReturnValue(jest.fn());
+    collectionsService.getCollectionRecord.mockResolvedValue(collection);
+    collectionsService.getCollectionMediaRecord.mockResolvedValue(media);
+    reviewService.approve.mockResolvedValue({
+      items: [
+        {
+          id: media.mediaServerId,
+          title: 'The Matrix',
+          status: 'saved',
+          reason: 'On a watchlist',
+        },
+      ],
+    } as never);
+    await expect(
+      controller.handleCollectionMedia({
+        collectionId: collection.id,
+        mediaId: media.mediaServerId,
+      }),
+    ).rejects.toThrow('The Matrix: On a watchlist');
   });
 
   it('refuses a stock Delete of a title the review would not admit', async () => {

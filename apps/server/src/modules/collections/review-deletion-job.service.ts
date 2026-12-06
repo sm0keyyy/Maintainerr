@@ -1,13 +1,15 @@
 import {
   ECollectionLogType,
   MediaItem,
+  ReviewApprovalOutcome,
+  ReviewApprovalResult,
   ReviewArrOutcome,
   ReviewDeletionResult,
   ReviewDeletionStatus,
   ReviewSeerrOutcome,
   ReviewTitleIdentity,
 } from '@maintainerr/contracts';
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -36,8 +38,10 @@ import { CollectionsService } from './collections.service';
 import { Collection } from './entities/collection.entities';
 import { CollectionMedia } from './entities/collection_media.entities';
 import { ReviewPending } from './entities/review-pending.entities';
+import { ReviewDeleteNowService } from './review-delete-now.service';
 import { ReviewLeavingSoonService } from './review-leaving-soon.service';
 import { requestOrWatchlistHit, ReviewProtections } from './review-list';
+import { RunReads } from './review-run-reads';
 import { ReviewWatchActivityService } from './review-watch-activity.service';
 
 export interface ReviewJobLine {
@@ -61,26 +65,6 @@ const REVIEW_WINDOW_MS = 365 * 86400000;
 
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
-
-/**
- * Reads shared by every title of one run, each made at most once: the Plex
- * inventory, stored watch state, M18 protections, arr recycle-bin settings and
- * the Leaving soon children. A failed read stays failed for the run.
- */
-class RunReads {
-  private readonly reads = new Map<string, Promise<unknown>>();
-
-  get<T>(key: string, read: () => Promise<T> | T): Promise<T> {
-    let pending = this.reads.get(key);
-    if (pending === undefined) {
-      pending = Promise.resolve().then(read);
-      // Mark it handled here; each caller still sees the rejection.
-      pending.catch(() => undefined);
-      this.reads.set(key, pending);
-    }
-    return pending as Promise<T>;
-  }
-}
 
 /**
  * Runs the Plex "Leaving soon" queue once a day. Each run first settles what
@@ -112,6 +96,7 @@ export class ReviewDeletionJobService {
     private readonly collectionService: CollectionsService,
     private readonly executionLock: ExecutionLockService,
     private readonly events: EventEmitter2,
+    private readonly deleteNow: ReviewDeleteNowService,
     private readonly logger: MaintainerrLogger,
   ) {
     logger.setContext(ReviewDeletionJobService.name);
@@ -174,6 +159,156 @@ export class ReviewDeletionJobService {
     } finally {
       release();
     }
+  }
+
+  /**
+   * Deletes every approved title still waiting in Leaving soon now, through
+   * the same immediate path a fresh approval takes: protections re-checked,
+   * arr delete with files, the title's recycle bin folder removed, Seerr
+   * cleared, audit written, Leaving soon entry dropped. Titles approved
+   * before approval deleted at once are processed this way. A title that
+   * cannot be checked or deleted stays pending, with the reason in its note.
+   */
+  async deletePendingNow(): Promise<ReviewApprovalResult> {
+    const release = this.executionLock.tryAcquire(
+      RULES_COLLECTIONS_EXECUTION_LOCK_KEY,
+    );
+    if (!release)
+      throw new ConflictException('A collection or rule run is in progress');
+    try {
+      const reads = new RunReads();
+      const result: ReviewApprovalResult = { items: [] };
+      for (const row of await this.leavingSoon.pendingRows()) {
+        try {
+          result.items.push(await this.deleteRowNow(row, reads));
+        } catch (error) {
+          this.logger.error(
+            `Approved title ${row.id} (${row.title}) failed: ${errorText(error)}`,
+          );
+          result.items.push(
+            this.outcome(row, 'failed', errorText(error)),
+          );
+        }
+      }
+      await this.leavingSoon.reconcile();
+      return result;
+    } finally {
+      release();
+    }
+  }
+
+  private outcome(
+    row: ReviewPending,
+    status: ReviewApprovalOutcome['status'],
+    reason: string | null,
+  ): ReviewApprovalOutcome {
+    return {
+      ...this.identity(row),
+      status,
+      reason,
+      arrDeleted: false,
+      seerr: null,
+      purgedFolder: null,
+      at: new Date().toISOString(),
+    };
+  }
+
+  private async deleteRowNow(
+    row: ReviewPending,
+    reads: RunReads,
+  ): Promise<ReviewApprovalOutcome> {
+    const waiting = async (reason: string) => {
+      await this.leavingSoon.note(row, `Waiting: ${reason}`);
+      return this.outcome(row, 'failed', reason);
+    };
+    const collection = await this.collections.findOne({
+      where: { id: row.collectionId },
+      relations: { ruleGroup: true },
+    });
+    if (
+      !collection ||
+      (collection.type !== 'movie' && collection.type !== 'show')
+    )
+      return waiting('Review collection unreadable');
+    const membership = await this.media.findOne({
+      where: {
+        collectionId: row.collectionId,
+        mediaServerId: row.mediaServerId,
+      },
+    });
+    if (!membership) {
+      const reason = 'Not deleted: no longer in the review collection';
+      await this.leavingSoon.release(row, 'not-deleted', reason);
+      return this.outcome(row, 'failed', reason);
+    }
+    let inventory: MediaItem[];
+    try {
+      inventory = await reads.get(`inventory:${collection.type}`, () =>
+        this.review.inventory(collection),
+      );
+    } catch (error) {
+      return waiting(errorText(error));
+    }
+    if (!(await this.leavingSoon.transition(row, 'pending', 'deleting')))
+      return this.outcome(row, 'failed', 'Another run already took this title');
+
+    const { kind, outcome } = await this.deleteNow.deleteNow({
+      collection,
+      membership,
+      target: {
+        kind: row.arrService,
+        settingsId: row.arrSettingsId,
+        id: row.arrId,
+        providerId: row.providerId,
+        path: row.path,
+        addedAt: row.addedAt,
+      },
+      identity: this.identity(row),
+      inventory,
+      reads,
+      checks: this.review,
+    });
+    const arr = row.arrService === 'radarr' ? 'Radarr' : 'Sonarr';
+    const reason = outcome.reason ?? '';
+    switch (kind) {
+      case 'saved':
+        await this.leavingSoon.release(row, 'saved', reason, 'deleting');
+        break;
+      case 'refused':
+        await this.leavingSoon.release(row, 'not-deleted', reason, 'deleting');
+        break;
+      case 'transient':
+        await this.leavingSoon.transition(row, 'deleting', 'pending', {
+          note: `Waiting: ${reason}`,
+        });
+        break;
+      default: {
+        const status =
+          kind === 'deleted'
+            ? 'deleted'
+            : kind === 'cleanup-failed'
+              ? 'deleted-with-cleanup-failure'
+              : kind === 'uncertain'
+                ? 'uncertain'
+                : 'not-deleted';
+        const removed = outcome.purgedFolder
+          ? `; removed ${outcome.purgedFolder} from the recycle bin`
+          : '';
+        await this.leavingSoon.transition(row, 'deleting', status, {
+          note:
+            kind === 'deleted'
+              ? `Deleted permanently through ${arr}${removed}; Seerr ${outcome.seerr}`
+              : reason,
+          seerr: outcome.seerr,
+        });
+        if (outcome.arrDeleted)
+          await this.leavingSoon.removeFromPlex(
+            row.plexCollectionId,
+            row.mediaServerId,
+          );
+      }
+    }
+    return outcome;
   }
 
   /**

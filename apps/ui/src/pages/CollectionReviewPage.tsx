@@ -1,5 +1,6 @@
 import { Trans, useLingui } from '@lingui/react/macro'
 import type {
+  ReviewApprovalOutcome,
   ReviewApprovalResult,
   ReviewCandidate,
 } from '@maintainerr/contracts'
@@ -72,21 +73,16 @@ const CollectionReviewPage = ({ id }: { id: string }) => {
   const unavailableCount = data?.unavailableIds.length ?? 0
   const date = (value: string | null) =>
     value ? new Date(value).toLocaleDateString(i18n.locale) : t`Never watched`
-  // Read as plain values: the approval flow may add statuses and fields.
-  const outcomeLabel = (item: { status: string; deleteAt?: string }) => {
+  const outcomeLabel = (item: ReviewApprovalOutcome) => {
+    const reason = item.reason ?? ''
     switch (item.status) {
-      case 'scheduled':
-        return item.deleteAt
-          ? t`Leaving soon until ${{ date: date(item.deleteAt) }}; watching it keeps it`
-          : t`Leaving soon; watching it keeps it`
       case 'deleted':
-        return t`Deleted`
-      case 'deleted-with-cleanup-failure':
-        return t`Deleted; cleanup failed`
-      case 'not-deleted':
-        return t`Not deleted`
+        return t`Deleted permanently`
+      case 'saved':
+        return t`Kept, not deleted: ${{ reason }}`
       default:
-        return t`Outcome uncertain; reload and review before trying again`
+        // A delete that went through but needs cleanup says so in its reason.
+        return item.arrDeleted ? reason : t`Not deleted: ${{ reason }}`
     }
   }
   const toggle = (itemId: string, checked: boolean) =>
@@ -250,15 +246,15 @@ const CollectionReviewPage = ({ id }: { id: string }) => {
               </Trans>
             </p>
             <ConfirmActionButton
-              buttonLabel={t`Move to Leaving soon`}
+              buttonLabel={t`Delete now`}
               buttonType="danger"
               buttonClassName="min-h-11"
               confirmButtonType="danger"
-              modalTitle={t`Move to Leaving soon`}
-              confirmLabel={t`Confirm move`}
-              pendingLabel={t`Moving to Leaving soon...`}
+              modalTitle={t`Delete permanently now`}
+              confirmLabel={t`Delete permanently`}
+              pendingLabel={t`Deleting...`}
               disabled={count === 0 || count > 500 || !data.approvalAllowed}
-              errorMessage={t`Could not move the titles. Reload the review before trying again.`}
+              errorMessage={t`Could not delete the titles. Reload the review before trying again.`}
               errorLogSummary="Review approval failed"
               errorContext="CollectionReviewPage.approve"
               onConfirm={async () => {
@@ -278,9 +274,11 @@ const CollectionReviewPage = ({ id }: { id: string }) => {
             >
               <p className="mb-3">
                 <Trans>
-                  {count} titles, {size}. They go to a 'Leaving soon' row in
-                  Plex for 14 days. Anyone watching one keeps it. The rest are
-                  deleted, with 7 days to undo.
+                  {count} titles, {size}. They are deleted permanently now:
+                  Radarr or Sonarr remove the files and their recycle bin
+                  folder is emptied, so there is no undo. A title someone
+                  watched, requested or put on a watchlist is kept instead, and
+                  the result is shown here.
                 </Trans>
               </p>
               <ul className="list-inside list-disc">
@@ -311,10 +309,7 @@ const CollectionReviewPage = ({ id }: { id: string }) => {
           {outcome ? (
             <ul
               role={
-                outcome.items.some(
-                  (item) =>
-                    !['scheduled', 'deleted'].includes(item.status as string),
-                )
+                outcome.items.some((item) => item.status !== 'deleted')
                   ? 'alert'
                   : 'status'
               }

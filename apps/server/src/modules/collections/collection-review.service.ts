@@ -1,11 +1,10 @@
 import {
   CollectionReview,
-  ECollectionLogType,
   MediaItem,
   MediaServerType,
-  ReviewApprovalItem,
   ReviewApprovalResult,
   ReviewCandidate,
+  ReviewTitleIdentity,
   ReviewWatcher,
 } from '@maintainerr/contracts';
 import {
@@ -31,10 +30,7 @@ import {
   buildExclusionCascadeSets,
   isMediaItemExcluded,
 } from '../rules/helpers/exclusion-cascade.helper';
-import {
-  LeavingSoonEntry,
-  ReviewLeavingSoonService,
-} from './review-leaving-soon.service';
+import { ReviewLeavingSoonService } from './review-leaving-soon.service';
 import {
   ExecutionLockService,
   RULES_COLLECTIONS_EXECUTION_LOCK_KEY,
@@ -52,22 +48,13 @@ import {
   ReviewProtections,
   validImdbRating,
 } from './review-list';
+import { ReviewDeleteNowService } from './review-delete-now.service';
+import { RunReads } from './review-run-reads';
+import { ReviewTargetRefused } from './review-target-refused';
 
 const REVIEW_WINDOW_MS = 365 * 86400000;
 
-/**
- * A final check that failed for a reason the next day cannot change. `saved`:
- * someone watched, is playing or kept the title; `not-deleted`: the bound arr
- * target or its Plex mapping changed. Any other error is transient.
- */
-export class ReviewTargetRefused extends Error {
-  constructor(
-    readonly outcome: 'saved' | 'not-deleted',
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ReviewTargetRefused };
 // Identity, paths and sizes change rarely, and approve() re-reads them fresh.
 const INVENTORY_TTL_MS = 10 * 60000;
 const ARR_TTL_MS = 10 * 60000;
@@ -106,6 +93,7 @@ export class CollectionReviewService {
     private readonly logger: MaintainerrLogger,
     private readonly collectionService: CollectionsService,
     private readonly seerr: SeerrApiService,
+    private readonly deleteNow: ReviewDeleteNowService,
   ) {
     logger.setContext(CollectionReviewService.name);
   }
@@ -719,30 +707,12 @@ export class CollectionReviewService {
     }
   }
 
-  private async recordScheduled(
-    collection: Collection,
-    item: ReviewApprovalItem,
-  ): Promise<void> {
-    const message = `Review approval scheduled: ${JSON.stringify(item)}`;
-    this.logger.log(message);
-    try {
-      await this.collectionService.addLogRecord(
-        collection,
-        message,
-        ECollectionLogType.MEDIA,
-        { type: 'review_deletion', data: item },
-      );
-    } catch {
-      this.logger.error(
-        `Could not persist approval audit; retained in application log: ${JSON.stringify(item)}`,
-      );
-    }
-  }
-
   /**
-   * Approval never deletes. It binds each ticked title to its arr target, puts
-   * it in the Plex "Leaving soon" collection and records it as pending; the
-   * daily job deletes it at its date unless someone watches it first.
+   * Approval deletes. It binds each ticked title to its arr target and checks
+   * it fresh, then deletes it permanently through Radarr or Sonarr at once:
+   * files, recycle bin folder and Seerr entry. Each title reports deleted,
+   * saved (a protection applied) or failed. Nothing goes to Plex "Leaving
+   * soon"; that is for automated removals.
    */
   async approve(id: number, ids: string[]): Promise<ReviewApprovalResult> {
     const release = this.executionLock.tryAcquire(
@@ -778,7 +748,7 @@ export class CollectionReviewService {
       const byId = new Map(rows.map((row) => [row.mediaServerId, row]));
       if (ids.some((itemId) => !byId.has(itemId)))
         throw new ConflictException('Collection membership changed');
-      const entries: LeavingSoonEntry[] = [];
+      const entries: (ReviewTitleIdentity & { target: ReviewTarget })[] = [];
       const canonical = new Set<string>();
       // One fresh Plex inventory for every title in this approval.
       const inventory = await this.inventory(collection);
@@ -803,10 +773,13 @@ export class CollectionReviewService {
             inventory,
           );
           entries.push({
-            mediaServerId: itemId,
+            id: itemId,
             title: item.title,
             year: item.year ?? null,
             sizeBytes: candidate.sizeBytes,
+            arrService: target.kind,
+            arrSettingsId: target.settingsId,
+            arrId: target.id,
             plexIds,
             target,
           });
@@ -817,26 +790,22 @@ export class CollectionReviewService {
           );
         }
       }
-      const scheduled = await this.leavingSoon.schedule(collection, entries);
+      // Past this point nothing can be undone, so every title was bound and
+      // checked above; a title that fails now is reported, and the rest go on.
+      const reads = new RunReads();
       const result: ReviewApprovalResult = { items: [] };
-      for (const row of scheduled) {
-        const item: ReviewApprovalItem = {
-          id: row.mediaServerId,
-          title: row.title,
-          year: row.year ?? null,
-          sizeBytes: Number(row.sizeBytes),
-          arrService: row.arrService,
-          arrSettingsId: row.arrSettingsId,
-          arrId: row.arrId,
-          plexIds: [...row.plexIds],
-          providerId: row.providerId,
-          path: row.path,
-          status: 'scheduled',
-          at: new Date(row.approvedAt).toISOString(),
-          deleteAt: new Date(row.deleteAt).toISOString(),
-        };
-        await this.recordScheduled(collection, item);
-        result.items.push(item);
+      for (const { target, ...identity } of entries) {
+        const { outcome } = await this.deleteNow.deleteNow({
+          // Each delete updates the collection's counters; start from its row.
+          collection: await this.collection(id),
+          membership: byId.get(identity.id)!,
+          target,
+          identity,
+          inventory,
+          reads,
+          checks: this,
+        });
+        result.items.push(outcome);
       }
       return result;
     } finally {

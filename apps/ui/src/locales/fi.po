@@ -159,7 +159,7 @@ msgid "{count, plural, one {# year} other {# years}}"
 msgstr ""
 
 #: src/pages/CollectionReviewPage.tsx
-msgid "{count} titles, {size}. They go to a 'Leaving soon' row in Plex for 14 days. Anyone watching one keeps it. The rest are deleted, with 7 days to undo."
+msgid "{count} titles, {size}. They are deleted permanently now: Radarr or Sonarr remove the files and their recycle bin folder is emptied, so there is no undo. A title someone watched, requested or put on a watchlist is kept instead, and the result is shown here."
 msgstr ""
 
 #: src/components/Settings/About/Releases/index.tsx
@@ -905,10 +905,6 @@ msgstr ""
 msgid "Confirm Global Exclusion"
 msgstr ""
 
-#: src/pages/CollectionReviewPage.tsx
-msgid "Confirm move"
-msgstr ""
-
 #: src/components/Common/MediaActionModal.tsx
 msgid "Confirm Removal From Every Collection"
 msgstr ""
@@ -991,6 +987,10 @@ msgid "Could not clear the stored poster"
 msgstr ""
 
 #: src/pages/CollectionReviewPage.tsx
+msgid "Could not delete the titles. Reload the review before trying again."
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
 msgid "Could not enable review mode. Try again after the current rule or collection run."
 msgstr ""
 
@@ -1032,10 +1032,6 @@ msgstr ""
 
 #: src/components/Common/MediaActionModal.tsx
 msgid "Could not load the seasons"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Could not move the titles. Reload the review before trying again."
 msgstr ""
 
 #: src/components/Rules/RuleGroup/AddModal/CollectionPosterPicker.tsx
@@ -1203,6 +1199,18 @@ msgstr ""
 msgid "Delete Latest"
 msgstr ""
 
+#: src/pages/CollectionReviewPage.tsx
+msgid "Delete now"
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
+msgid "Delete permanently"
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
+msgid "Delete permanently now"
+msgstr ""
+
 #: src/components/Common/MediaLibrarySortControl.tsx
 msgid "Delete Soonest"
 msgstr ""
@@ -1240,15 +1248,15 @@ msgid "Delete this show"
 msgstr ""
 
 #: src/pages/CollectionReviewPage.tsx
-msgid "Deleted"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Deleted; cleanup failed"
+msgid "Deleted permanently"
 msgstr ""
 
 #: src/components/Collection/LeavingSoonBadge.tsx
 msgid "Deleting now"
+msgstr ""
+
+#: src/pages/CollectionReviewPage.tsx
+msgid "Deleting..."
 msgstr ""
 
 #: src/components/Collection/CollectionDetail/CollectionInfo/index.tsx
@@ -2186,6 +2194,10 @@ msgstr ""
 msgid "Keep logs for months*"
 msgstr ""
 
+#: src/pages/CollectionReviewPage.tsx
+msgid "Kept, not deleted: {reason}"
+msgstr ""
+
 #: src/components/Collection/CollectionDetail/CollectionInfo/CollectionLogsTable.tsx
 msgid "Label"
 msgstr ""
@@ -2238,14 +2250,6 @@ msgstr ""
 
 #: src/components/Rules/RuleGroup/AddModal/index.tsx
 msgid "Leave unset to use the default title card template"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Leaving soon until {date}; watching it keeps it"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Leaving soon; watching it keeps it"
 msgstr ""
 
 #: src/components/Collection/LeavingSoonBadge.tsx
@@ -2563,10 +2567,6 @@ msgstr ""
 msgid "Move down"
 msgstr ""
 
-#: src/pages/CollectionReviewPage.tsx
-msgid "Move to Leaving soon"
-msgstr ""
-
 #: src/components/OverlayEditor/LayerPanel.tsx
 msgid "Move up"
 msgstr ""
@@ -2586,10 +2586,6 @@ msgstr ""
 
 #: src/components/StorageMetrics/index.tsx
 msgid "Movies handled"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Moving to Leaving soon..."
 msgstr ""
 
 #: src/components/OverlayEditor/PropertiesPanel.tsx
@@ -2858,7 +2854,7 @@ msgid "Not Contains (Partial list match)"
 msgstr ""
 
 #: src/pages/CollectionReviewPage.tsx
-msgid "Not deleted"
+msgid "Not deleted: {reason}"
 msgstr ""
 
 #: src/components/Rules/Rule/RuleCreator/RuleInput/index.tsx
@@ -2979,10 +2975,6 @@ msgstr ""
 
 #: src/components/VersionStatus/index.tsx
 msgid "Out of Date"
-msgstr ""
-
-#: src/pages/CollectionReviewPage.tsx
-msgid "Outcome uncertain; reload and review before trying again"
 msgstr ""
 
 #: src/components/Collection/CollectionDetail/CollectionInfo/index.tsx

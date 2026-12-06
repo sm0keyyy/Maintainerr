@@ -59,28 +59,25 @@ describe('Collection review selection', () => {
     mockReview(review())
     vi.mocked(PostApiHandler).mockResolvedValue({
       items: [
-        { id: '2', title: 'Movie 2', status: 'scheduled' },
-        { id: '4', title: 'Movie 4', status: 'scheduled' },
+        { id: '2', title: 'Movie 2', status: 'deleted', arrDeleted: true },
+        { id: '4', title: 'Movie 4', status: 'deleted', arrDeleted: true },
       ],
     })
   })
-  it('starts empty and requires a count and size confirmation before moving exactly the ticked titles', async () => {
+  it('starts empty and requires a count and size confirmation before deleting exactly the ticked titles', async () => {
     const { client } = renderPage()
     const boxes = await screen.findAllByRole('checkbox')
     expect(boxes).toHaveLength(5)
     expect(boxes.every((box) => !(box as HTMLInputElement).checked)).toBe(true)
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Movie 2' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Movie 4' }))
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Move to Leaving soon' }),
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Delete now' }))
     expect(PostApiHandler).not.toHaveBeenCalled()
-    expect(
-      screen.getByText(
-        /2 titles, 2.00 GB. They go to a 'Leaving soon' row in Plex for 14 days. Anyone watching one keeps it. The rest are deleted, with 7 days to undo./,
-      ),
-    ).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }))
+    const warning = screen.getByText(/2 titles, 2.00 GB. They are deleted/)
+    expect(warning.textContent).toMatch(/deleted permanently now/)
+    expect(warning.textContent).toMatch(/no undo/)
+    expect(warning.textContent).not.toMatch(/Leaving soon/)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
     await waitFor(() =>
       expect(PostApiHandler).toHaveBeenCalledWith(
         '/collections/7/review/approve',
@@ -121,48 +118,69 @@ describe('Collection review selection', () => {
     expect(
       (
         screen.getByRole('button', {
-          name: 'Move to Leaving soon',
+          name: 'Delete now',
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true)
     expect(PostApiHandler).not.toHaveBeenCalled()
     client.clear()
   })
-  it('shows a scheduled title with its leaving date and distinguishes every other outcome', async () => {
-    const deleteAt = '2026-12-08T09:00:00.000Z'
+  it('shows what happened to each title: deleted, kept with its reason, not deleted, or deleted with cleanup failed', async () => {
     vi.mocked(PostApiHandler).mockResolvedValue({
       items: [
-        { id: '5', title: 'Movie 5', status: 'scheduled', deleteAt },
-        { id: '4', title: 'Movie 4', status: 'deleted-with-cleanup-failure' },
-        { id: '3', title: 'Movie 3', status: 'not-deleted' },
-        { id: '2', title: 'Movie 2', status: 'uncertain' },
-        { id: '1', title: 'Movie 1', status: 'deleted' },
+        {
+          id: '5',
+          title: 'Movie 5',
+          status: 'saved',
+          reason: 'On a watchlist',
+          arrDeleted: false,
+        },
+        {
+          id: '4',
+          title: 'Movie 4',
+          status: 'failed',
+          reason:
+            'Deleted from Radarr, but cleanup failed: moved folder /data/recycle-bin/radarr/Movie 4 not found in the recycle bin',
+          arrDeleted: true,
+        },
+        {
+          id: '3',
+          title: 'Movie 3',
+          status: 'failed',
+          reason: 'Radarr refused the delete',
+          arrDeleted: false,
+        },
+        {
+          id: '1',
+          title: 'Movie 1',
+          status: 'deleted',
+          reason: null,
+          arrDeleted: true,
+        },
       ],
     })
     const { client } = renderPage()
     await screen.findAllByRole('checkbox')
-    for (const id of [1, 2, 3, 4, 5]) {
+    for (const id of [1, 3, 4, 5]) {
       fireEvent.click(
         screen.getByRole('checkbox', { name: `Select Movie ${id}` }),
       )
     }
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Move to Leaving soon' }),
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }))
     expect(
-      await screen.findByText(
-        `Movie 5: Leaving soon until ${new Date(deleteAt).toLocaleDateString('en')}; watching it keeps it`,
-      ),
+      await screen.findByText('Movie 5: Kept, not deleted: On a watchlist'),
     ).toBeTruthy()
-    expect(screen.getByText('Movie 4: Deleted; cleanup failed')).toBeTruthy()
-    expect(screen.getByText('Movie 3: Not deleted')).toBeTruthy()
     expect(
       screen.getByText(
-        'Movie 2: Outcome uncertain; reload and review before trying again',
+        'Movie 4: Deleted from Radarr, but cleanup failed: moved folder /data/recycle-bin/radarr/Movie 4 not found in the recycle bin',
       ),
     ).toBeTruthy()
-    expect(screen.getByText('Movie 1: Deleted')).toBeTruthy()
+    expect(
+      screen.getByText('Movie 3: Not deleted: Radarr refused the delete'),
+    ).toBeTruthy()
+    expect(screen.getByText('Movie 1: Deleted permanently')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('Movie 5')
     client.clear()
   })
   it('shows a pending title as leaving soon beside its row and blocks ticking it again', async () => {

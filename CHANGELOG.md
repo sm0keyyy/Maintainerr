@@ -8,11 +8,18 @@
   check all affected Plex copies. Repeat fresh watch/age/session checks at each
   destructive boundary. Reject approvals unless whole-title Delete is configured
   with list exclusions off.
-- Approval no longer deletes. Approved titles go into a Plex "Leaving soon"
-  collection on every user's Home and Library recommended for 14 days. A daily
-  job saves any title anyone watched, started or is playing since approval, and
-  deletes the rest at their date through Radarr/Sonarr with files and without
-  an import-list exclusion, then clears the Seerr entry and rescans Plex.
+- Approval deletes at once. Confirming a review deletes the ticked titles
+  permanently through Radarr/Sonarr with files and without an import-list
+  exclusion, after the same protections the daily job applies (identity, watch
+  and age window, sessions, Seerr request and watchlist), clears the Seerr
+  entry, audits each title, and removes exactly that title's moved folder from
+  the arr recycle bin (inside `REVIEW_RECYCLE_BIN_ROOT`, default
+  `/data/recycle-bin`). Nothing goes to Plex "Leaving soon" any more. The
+  response and the review page report each title as deleted, saved with its
+  reason, or failed.
+- Add `POST /api/review/leaving-soon/delete-now`, which runs titles approved
+  before this change through the same immediate path. The 04:30 job still
+  settles any that remain.
 - Add `GET /api/review/leaving-soon` and `POST /api/review/leaving-soon/:id/cancel`,
   a Leaving soon badge component with a Keep button, and notification type 4096
   for the daily Leaving soon summary.

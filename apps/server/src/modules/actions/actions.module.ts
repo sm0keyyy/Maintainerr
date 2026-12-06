@@ -11,6 +11,7 @@ import { MetadataModule } from '../metadata/metadata.module';
 import { Exclusion } from '../rules/entities/exclusion.entities';
 import { LeftoverFolderCleanupService } from './leftover-folder-cleanup.service';
 import { RadarrActionHandler } from './radarr-action-handler';
+import { RecycleBinPurgeService } from './recycle-bin-purge.service';
 import { ServarrTagService } from './servarr-tag.service';
 import { SonarrActionHandler } from './sonarr-action-handler';
 import { SportarrActionHandler } from './sportarr-action-handler';
@@ -31,12 +32,14 @@ import { SportarrActionHandler } from './sportarr-action-handler';
     SportarrActionHandler,
     ServarrTagService,
     LeftoverFolderCleanupService,
+    RecycleBinPurgeService,
   ],
   exports: [
     RadarrActionHandler,
     SonarrActionHandler,
     SportarrActionHandler,
     ServarrTagService,
+    RecycleBinPurgeService,
   ],
   controllers: [],
 })

@@ -73,6 +73,7 @@ describe('Review routes leave the stock API unchanged', () => {
     expect(routes(ReviewLeavingSoonController)).toEqual([
       'GET /',
       'POST /:id/cancel',
+      'POST /delete-now',
     ]);
   });
 });
