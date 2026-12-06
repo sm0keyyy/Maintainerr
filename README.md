@@ -365,16 +365,22 @@ written and by real path). The folder name is taken exactly from the arr path,
 and the bin must not already hold a folder with that name.
 
 After the arr moves the title's folder into the bin, only that folder,
-`<bin>/<title folder name>`, is removed, so the space frees at once. Right
-after the arr delete the moved folder's device, inode and modification time
-are noted; before removal the plan is checked to be strictly inside the pinned
-bin, root, bin and folder are lstat-checked as real directories, the folder
-must still match what was noted, and the real parent is verified to be the
-bin immediately before `rm`. Node has no `openat`, so a process that can write
-to the bin could still swap the folder between that last check and the
-removal; the bounds above mean that can at worst remove another recycle-bin
-entry, never library media. A missing moved folder is reported as a failure
-(`arrDeleted: true`) and nothing else is removed.
+`<bin>/<title folder name>`, is removed, so the space frees at once. On a union
+filesystem such as Unraid's shfs the folder can appear a moment after the arr
+answers, so the removal polls for it for up to 30 seconds. Device and inode
+numbers are not stable there, so the folder is identified by its exact name
+directly inside the real pinned bin, by having been absent before the arr
+delete, and by a modification time at or after the time the delete started
+(compared to the second). Before removal the plan is checked to be strictly
+inside the pinned bin, root, bin and folder are lstat-checked as real
+directories, and the real parent is verified to be the bin immediately before
+`rm`. Node has no `openat`, so a process that can write to the bin could still
+swap the folder between that last check and the removal; the bounds above mean
+that can at worst remove another recycle-bin entry, never library media. A
+folder that never appears, or one that is older than the delete, is reported as
+a failure (`arrDeleted: true`) and nothing is removed. An entry the container
+may not remove (for example subfolders owned by root) is reported as
+"recycle bin entry not removable (permissions)" and left in place.
 
 ## Leaving soon (titles approved earlier)
 

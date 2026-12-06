@@ -10,7 +10,6 @@ import {
 } from '@maintainerr/contracts';
 import { Injectable } from '@nestjs/common';
 import {
-  MovedFolder,
   RecycleBinPlan,
   RecycleBinPurgeService,
 } from '../actions/recycle-bin-purge.service';
@@ -193,20 +192,17 @@ export class ReviewDeleteNowService {
       recorded?: ReviewDeletionStatus;
       auditFailed: boolean;
       plan: RecycleBinPlan | null;
-      moved?: MovedFolder;
-      captureError?: string;
-    } = { arr: 'not-deleted', sent: false, auditFailed: false, plan: null };
+      startedAt: number;
+    } = {
+      arr: 'not-deleted',
+      sent: false,
+      auditFailed: false,
+      plan: null,
+      startedAt: 0,
+    };
     const recordOutcome = async (status: ReviewArrOutcome) => {
       state.sent = true;
       state.arr = status;
-      // First thing after the arr answers: note which directory it moved.
-      if (status === 'deleted' && state.plan) {
-        try {
-          state.moved = await this.recycleBin.capture(state.plan);
-        } catch (error) {
-          state.captureError = errorText(error);
-        }
-      }
       state.auditFailed = !(await this.record(collection, audit(status)));
       state.recorded = status;
     };
@@ -259,6 +255,8 @@ export class ReviewDeleteNowService {
           'The Plex copies of the title changed during the final checks',
         );
       state.plan = plan;
+      // The clock the moved folder's modification time is judged against.
+      state.startedAt = Date.now();
     };
     let cleanupFailed = false;
     let failure: unknown;
@@ -304,11 +302,10 @@ export class ReviewDeleteNowService {
     let purgeError: string | undefined;
     if (state.plan) {
       try {
-        if (!state.moved)
-          throw new Error(
-            `moved folder not recorded after the arr delete: ${state.captureError ?? 'unknown'}`,
-          );
-        purgedFolder = await this.recycleBin.purge(state.plan, state.moved);
+        purgedFolder = await this.recycleBin.purge(
+          state.plan,
+          state.startedAt,
+        );
       } catch (error) {
         purgeError = errorText(error);
         this.logger.error(

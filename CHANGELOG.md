@@ -16,7 +16,11 @@
   no other Plex title or provider id; canonical paths only), plans the pinned
   recycle bin, and ends with the fresh watch, age and active-session check.
   It then clears the Seerr entry, audits each title, and removes exactly that
-  title's moved folder from the arr's bin. Each arr must report its pinned bin
+  title's moved folder from the arr's bin, waiting up to 30 s for it to appear
+  (union filesystems lag) and identifying it by exact name, absence before the
+  delete and a modification time at or after the delete start, not by inode.
+  A folder the container may not remove is reported and left. Each arr must
+  report its pinned bin
   `<REVIEW_RECYCLE_BIN_ROOT>/radarr|sonarr` (default `/data/recycle-bin`);
   an empty or different bin, a link on its path, or an overlap with the
   library or an arr root refuses the delete. Nothing goes to Plex "Leaving

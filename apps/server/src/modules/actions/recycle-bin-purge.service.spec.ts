@@ -1,4 +1,5 @@
 import { TestBed } from '@suites/unit';
+import { rm } from 'node:fs/promises';
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +17,12 @@ import {
   RecycleBinPurgeService,
   RecycleBinRefused,
 } from './recycle-bin-purge.service';
+
+// Real by default; a test can make one removal fail.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual('node:fs/promises');
+  return { ...actual, rm: jest.fn(actual.rm) };
+});
 
 describe('RecycleBinPurgeService', () => {
   let sandbox: string;
@@ -209,19 +216,21 @@ describe('RecycleBinPurgeService', () => {
     });
   });
 
-  describe('capture and purge', () => {
+  describe('purge', () => {
+    const quick = { timeoutMs: 150, intervalMs: 10 };
     const planned = async (name: string) =>
       service.plan(bin, `/data/library/movies/${name}`, 'radarr');
 
+
     it('removes only the one moved folder', async () => {
       const plan = await planned('Alien (1979)');
+      const started = Date.now();
       const folder = moved('Alien (1979)');
       const sibling = moved('Aliens (1986)');
       const media = join(outside, 'keep.mkv');
       writeFileSync(media, 'data');
 
-      const seen = await service.capture(plan);
-      await expect(service.purge(plan, seen)).resolves.toBe(folder);
+      await expect(service.purge(plan, started, quick)).resolves.toBe(folder);
 
       expect(existsSync(folder)).toBe(false);
       expect(existsSync(sibling)).toBe(true);
@@ -229,67 +238,113 @@ describe('RecycleBinPurgeService', () => {
       expect(existsSync(media)).toBe(true);
     });
 
-    it('deletes nothing and reports a moved folder that is missing', async () => {
+    it('waits for a folder that shows up a moment after the arr answered', async () => {
+      const plan = await planned('Alien (1979)');
+      const started = Date.now();
+      setTimeout(() => moved('Alien (1979)'), 80);
+      await expect(
+        service.purge(plan, started, { timeoutMs: 3000, intervalMs: 10 }),
+      ).resolves.toBe(join(bin, 'Alien (1979)'));
+      expect(existsSync(join(bin, 'Alien (1979)'))).toBe(false);
+    });
+
+    it('deletes nothing and reports a moved folder that never appears', async () => {
       const plan = await planned('Alien (1979)');
       const sibling = moved('Aliens (1986)');
-      await expect(service.capture(plan)).rejects.toThrow(
+      await expect(service.purge(plan, Date.now(), quick)).rejects.toThrow(
         /not found in the recycle bin/,
       );
       expect(existsSync(sibling)).toBe(true);
     });
 
-    it('refuses a folder swapped for another directory after the capture', async () => {
+    it('does not retry on anything but a missing folder', async () => {
       const plan = await planned('Alien (1979)');
-      const folder = moved('Alien (1979)');
-      const seen = await service.capture(plan);
-      rmSync(folder, { recursive: true });
-      const replacement = moved('Alien (1979)');
-      await expect(service.purge(plan, seen)).rejects.toThrow(
-        /no longer the folder the arr moved/,
-      );
-      expect(existsSync(join(replacement, 'movie.mkv'))).toBe(true);
+      const victim = moved('Precious', outside);
+      symlinkSync(victim, join(bin, 'Alien (1979)'));
+      const started = Date.now();
+      await expect(
+        service.purge(plan, started, { timeoutMs: 5000, intervalMs: 1000 }),
+      ).rejects.toThrow(/not a plain directory/);
+      expect(Date.now() - started).toBeLessThan(900);
+      expect(existsSync(join(victim, 'movie.mkv'))).toBe(true);
     });
 
-    it('refuses a folder whose modification time changed after the capture', async () => {
+    it('refuses a folder older than the arr delete', async () => {
       const plan = await planned('Alien (1979)');
       const folder = moved('Alien (1979)');
-      const seen = await service.capture(plan);
-      utimesSync(folder, new Date('2001-01-01'), new Date('2001-01-01'));
-      await expect(service.purge(plan, seen)).rejects.toThrow(
-        /no longer the folder/,
+      const old = new Date('2001-01-01');
+      utimesSync(folder, old, old);
+      await expect(service.purge(plan, Date.now(), quick)).rejects.toThrow(
+        /older than the arr delete/,
       );
       expect(existsSync(folder)).toBe(true);
     });
 
-    it('does not follow a link that took the folder name', async () => {
+    it('accepts a modification time within the second the delete started in', async () => {
       const plan = await planned('Alien (1979)');
-      const victim = moved('Precious', outside);
-      symlinkSync(victim, join(bin, 'Alien (1979)'));
-      await expect(service.capture(plan)).rejects.toThrow(
-        /not a plain directory/,
-      );
-      expect(existsSync(join(victim, 'movie.mkv'))).toBe(true);
+      const folder = moved('Alien (1979)');
+      const started = 1_800_000_000_500;
+      const at = new Date(1_800_000_000_000);
+      utimesSync(folder, at, at);
+      await expect(service.purge(plan, started, quick)).resolves.toBe(folder);
     });
 
-    it('refuses when the bin itself became a link after the capture', async () => {
+    it('does not need a stable device or inode number', async () => {
+      const plan = await planned('Alien (1979)');
+      const started = Date.now();
+      const folder = moved('Alien (1979)');
+      // Another directory with the same name and a fresh mtime is accepted:
+      // the folder is identified by name, location and time, not by inode.
+      rmSync(folder, { recursive: true });
+      moved('Alien (1979)');
+      await expect(service.purge(plan, started, quick)).resolves.toBe(folder);
+    });
+
+    it('refuses when the bin itself became a link', async () => {
       const plan = await planned('Alien (1979)');
       moved('Alien (1979)');
-      const seen = await service.capture(plan);
+      const started = Date.now();
       const real = join(sandbox, 'real-bin');
       renameSync(bin, real);
       symlinkSync(real, bin);
-      await expect(service.purge(plan, seen)).rejects.toThrow(
+      await expect(service.purge(plan, started, quick)).rejects.toThrow(
         /not a plain directory/,
       );
       expect(existsSync(join(real, 'Alien (1979)', 'movie.mkv'))).toBe(true);
     });
 
+    it('reports a permission error as not removable and leaves the entry', async () => {
+      const plan = await planned('Alien (1979)');
+      const started = Date.now();
+      const folder = moved('Alien (1979)');
+      jest
+        .mocked(rm)
+        .mockRejectedValueOnce(
+          Object.assign(new Error('denied'), { code: 'EACCES' }),
+        );
+      await expect(service.purge(plan, started, quick)).rejects.toThrow(
+        'recycle bin entry not removable (permissions)',
+      );
+      expect(existsSync(folder)).toBe(true);
+    });
+
+    it('lets any other removal error through', async () => {
+      const plan = await planned('Alien (1979)');
+      const started = Date.now();
+      moved('Alien (1979)');
+      jest
+        .mocked(rm)
+        .mockRejectedValueOnce(
+          Object.assign(new Error('disk'), { code: 'EIO' }),
+        );
+      await expect(service.purge(plan, started, quick)).rejects.toThrow('disk');
+    });
+
     it('refuses a plan that points outside its bin', async () => {
       const plan = await planned('Alien (1979)');
       const victim = moved('Precious', outside);
-      const seen = { dev: BigInt(0), ino: BigInt(0), mtimeNs: BigInt(0) };
       await expect(
-        service.purge({ ...plan, folder: victim }, seen),
+        service.purge({ ...plan, folder: victim }, Date.now(), quick),
       ).rejects.toThrow(RecycleBinRefused);
       expect(existsSync(join(victim, 'movie.mkv'))).toBe(true);
     });
@@ -297,14 +352,13 @@ describe('RecycleBinPurgeService', () => {
     it('refuses a plan that is not strictly inside a pinned bin', async () => {
       const plan = await planned('Alien (1979)');
       const victim = moved('Precious', outside);
-      const seen = { dev: BigInt(0), ino: BigInt(0), mtimeNs: BigInt(0) };
       for (const bad of [
         { ...plan, bin: root, folder: join(root, 'Alien (1979)') },
         { ...plan, bin: outside, root: sandbox, folder: victim },
         { ...plan, name: '..', folder: join(bin, '..') },
         { ...plan, root: '/' },
       ])
-        await expect(service.purge(bad, seen)).rejects.toThrow(
+        await expect(service.purge(bad, Date.now(), quick)).rejects.toThrow(
           /strictly inside a pinned recycle bin/,
         );
       expect(existsSync(join(victim, 'movie.mkv'))).toBe(true);

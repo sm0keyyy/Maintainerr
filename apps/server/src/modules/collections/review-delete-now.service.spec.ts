@@ -6,7 +6,6 @@ import {
   createMediaItem,
 } from '../../../test/utils/data';
 import {
-  MovedFolder,
   RecycleBinPurgeService,
   RecycleBinRefused,
 } from '../actions/recycle-bin-purge.service';
@@ -54,11 +53,8 @@ describe('Immediate review delete', () => {
     name: 'The Matrix (1999)',
     folder: '/data/recycle-bin/radarr/The Matrix (1999)',
   };
-  const moved: MovedFolder = {
-    dev: BigInt(1),
-    ino: BigInt(2),
-    mtimeNs: BigInt(3),
-  };
+  // Taken when the suite loads, so every delete in it starts later.
+  const testStart = Date.now();
 
   let service: ReviewDeleteNowService;
   let handler: Mocked<CollectionHandler>;
@@ -151,7 +147,6 @@ describe('Immediate review delete', () => {
       .resolveIdsForService.mockResolvedValue({ tmdb: 603, type: 'movie' });
     recycleBin = unitRef.get(RecycleBinPurgeService);
     recycleBin.plan.mockResolvedValue(plan);
-    recycleBin.capture.mockResolvedValue(moved);
     recycleBin.purge.mockResolvedValue(plan.folder);
     collectionService = unitRef.get(CollectionsService);
     // The handler stands in for the Radarr action: it runs the final check,
@@ -187,8 +182,8 @@ describe('Immediate review delete', () => {
     expect(approval!.target.id).toBe(42);
     expect(arrDelete).toHaveBeenCalledWith(42);
     // The pinned bin is planned against the title's own path and the arr's
-    // root folders before the delete; the folder is noted right after it;
-    // only that folder is removed, and only if it is still the one noted.
+    // root folders before the delete. After it, only that folder is removed,
+    // judged against the time the delete started.
     expect(recycleBin.plan).toHaveBeenCalledWith(
       plan.bin,
       moviePath,
@@ -198,13 +193,15 @@ describe('Immediate review delete', () => {
     const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
       mock.mock.invocationCallOrder[0];
     expect(order(recycleBin.plan)).toBeLessThan(order(arrDelete));
-    expect(order(recycleBin.capture)).toBeGreaterThan(order(arrDelete));
-    expect(recycleBin.capture).toHaveBeenCalledWith(plan);
     expect(recycleBin.purge).toHaveBeenCalledTimes(1);
-    expect(recycleBin.purge).toHaveBeenCalledWith(plan, moved);
-    expect(order(recycleBin.purge)).toBeGreaterThan(
-      order(recycleBin.capture),
+    expect(recycleBin.purge).toHaveBeenCalledWith(
+      plan,
+      expect.any(Number),
     );
+    expect(order(recycleBin.purge)).toBeGreaterThan(order(arrDelete));
+    const [, startedAt] = recycleBin.purge.mock.calls[0];
+    expect(startedAt).toBeGreaterThanOrEqual(testStart);
+    expect(startedAt).toBeLessThanOrEqual(Date.now());
     expect(checks.validateTarget).toHaveBeenCalledTimes(2);
     expect(seerr.removeMediaByTmdbId).toHaveBeenCalledWith(603, 'movie');
     expect(audits().at(-1)).toEqual({
@@ -406,8 +403,8 @@ describe('Immediate review delete', () => {
     expect(arrDelete).not.toHaveBeenCalled();
   });
 
-  it('reports a missing moved folder as a failure after the arr delete, removing nothing else', async () => {
-    recycleBin.capture.mockRejectedValue(
+  it('reports a moved folder that never shows up as a failure after the arr delete, removing nothing else', async () => {
+    recycleBin.purge.mockRejectedValue(
       new RecycleBinRefused(`moved folder ${plan.folder} not found`),
     );
     const result = await service.deleteNow(request());
@@ -418,7 +415,6 @@ describe('Immediate review delete', () => {
       purgedFolder: null,
       reason: expect.stringContaining('not found'),
     });
-    expect(recycleBin.purge).not.toHaveBeenCalled();
     expect(audits().at(-1)).toEqual({
       type: 'review_deletion',
       data: expect.objectContaining({
@@ -428,13 +424,20 @@ describe('Immediate review delete', () => {
     });
   });
 
-  it('reports a folder that changed since the arr moved it', async () => {
+  it('reports an entry the container may not remove, and leaves it', async () => {
     recycleBin.purge.mockRejectedValue(
-      new RecycleBinRefused('no longer the folder the arr moved there'),
+      new RecycleBinRefused('recycle bin entry not removable (permissions)'),
     );
     const result = await service.deleteNow(request());
     expect(result.kind).toBe('cleanup-failed');
-    expect(result.outcome.reason).toContain('no longer the folder');
+    expect(result.outcome).toMatchObject({
+      status: 'failed',
+      arrDeleted: true,
+      purgedFolder: null,
+      reason: expect.stringContaining(
+        'recycle bin entry not removable (permissions)',
+      ),
+    });
   });
 
   it.each([
@@ -460,7 +463,6 @@ describe('Immediate review delete', () => {
       reason: expect.stringContaining('must be'),
     });
     expect(arrDelete).not.toHaveBeenCalled();
-    expect(recycleBin.capture).not.toHaveBeenCalled();
     expect(recycleBin.purge).not.toHaveBeenCalled();
   });
 
@@ -548,7 +550,6 @@ describe('Immediate review delete', () => {
         arrDeleted: false,
         reason: expect.stringContaining(reason),
       });
-      expect(recycleBin.capture).not.toHaveBeenCalled();
       expect(recycleBin.purge).not.toHaveBeenCalled();
       expect(seerr.removeMediaByTmdbId).not.toHaveBeenCalled();
     },

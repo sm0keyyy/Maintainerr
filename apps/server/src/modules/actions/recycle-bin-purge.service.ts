@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { lstat, realpath, rm } from 'node:fs/promises';
 import { posix } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { MaintainerrLogger } from '../logging/logs.service';
 import { canonicalArrPath } from './arr-path';
 
@@ -17,8 +18,7 @@ export class RecycleBinRefused extends Error {}
 
 /**
  * The one folder an arr moves a deleted title into: `<root>/<arr>/<folder
- * name>`. Built by `plan` before the arr delete; `capture` and `purge` run
- * after it.
+ * name>`. Built by `plan` before the arr delete; `purge` runs after it.
  */
 export interface RecycleBinPlan {
   /** The recycle bin root; it and the bin contain no symbolic link. */
@@ -31,12 +31,8 @@ export interface RecycleBinPlan {
   folder: string;
 }
 
-/** What the moved folder looked like right after the arr delete. */
-export interface MovedFolder {
-  dev: bigint;
-  ino: bigint;
-  mtimeNs: bigint;
-}
+/** The moved folder is not in the bin (yet). */
+export class RecycleBinMissing extends RecycleBinRefused {}
 
 /**
  * Frees disk space at once for a title the operator approved: after Radarr or
@@ -49,8 +45,8 @@ export interface MovedFolder {
  * symbolic link, the real root must not be `/`, and neither may equal, contain
  * or sit inside the media library or an arr root folder (compared both as
  * written and by real path). The folder must be a plain directory directly in
- * that bin, and the same directory (device, inode, modification time) that was
- * there right after the arr delete.
+ * that bin, never a link, and must carry a modification time at or after the
+ * arr delete started (it was absent before it).
  *
  * Residual race: Node has no openat/unlinkat on a directory handle, so a
  * process that can write to the bin could still swap the folder for a link
@@ -198,21 +194,22 @@ export class RecycleBinPurgeService {
 
   /**
    * lstats the root, the bin and the folder: each must exist, be a real
-   * directory and not a link. Returns the folder's stat.
+   * directory and not a link. Returns the folder's stat. Throws
+   * RecycleBinMissing while the folder is not there (yet).
    */
   private async walk(plan: RecycleBinPlan) {
     this.assertBounded(plan);
     for (const dir of [plan.root, plan.bin]) {
-      const stat = await lstat(dir, { bigint: true });
+      const stat = await lstat(dir);
       if (stat.isSymbolicLink() || !stat.isDirectory())
         throw new RecycleBinRefused(`${dir} is not a plain directory`);
     }
     let stat;
     try {
-      stat = await lstat(plan.folder, { bigint: true });
+      stat = await lstat(plan.folder);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        throw new RecycleBinRefused(
+        throw new RecycleBinMissing(
           `moved folder ${plan.folder} not found in the recycle bin`,
         );
       throw error;
@@ -223,29 +220,50 @@ export class RecycleBinPurgeService {
   }
 
   /**
-   * Records the moved folder right after the arr delete returns, so `purge`
-   * can tell it is still the same directory. Throws RecycleBinRefused when it
-   * is missing or not a plain directory.
+   * Waits for the moved folder to show up: on a union filesystem (Unraid's
+   * shfs) it can appear a moment after the arr has answered.
    */
-  async capture(plan: RecycleBinPlan): Promise<MovedFolder> {
-    const stat = await this.walk(plan);
-    return { dev: stat.dev, ino: stat.ino, mtimeNs: stat.mtimeNs };
+  private async waitForFolder(
+    plan: RecycleBinPlan,
+    timeoutMs: number,
+    intervalMs: number,
+  ) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        return await this.walk(plan);
+      } catch (error) {
+        if (!(error instanceof RecycleBinMissing) || Date.now() >= deadline)
+          throw error;
+      }
+      await sleep(intervalMs);
+    }
   }
 
   /**
-   * Removes the folder `plan` named, only if it is still the directory
-   * `capture` saw. Throws RecycleBinRefused, deleting nothing, when anything
-   * differs.
+   * Removes the moved folder once it has appeared (polling up to
+   * `timeoutMs`, default 30 s). Device and inode numbers are not stable on a
+   * union filesystem, so the folder is identified by its exact name directly
+   * inside the real pinned bin, by having been absent before the arr delete
+   * (`plan` refuses otherwise), and by a modification time at or after
+   * `deleteStartedAtMs` (floored to the second, for coarse timestamps). Throws
+   * RecycleBinRefused, deleting nothing, when it never appears or anything
+   * differs; permission errors report 'recycle bin entry not removable
+   * (permissions)' and leave the entry.
    */
-  async purge(plan: RecycleBinPlan, moved: MovedFolder): Promise<string> {
-    const stat = await this.walk(plan);
-    if (
-      stat.dev !== moved.dev ||
-      stat.ino !== moved.ino ||
-      stat.mtimeNs !== moved.mtimeNs
-    )
+  async purge(
+    plan: RecycleBinPlan,
+    deleteStartedAtMs: number,
+    wait: { timeoutMs?: number; intervalMs?: number } = {},
+  ): Promise<string> {
+    const stat = await this.waitForFolder(
+      plan,
+      wait.timeoutMs ?? 30000,
+      wait.intervalMs ?? 500,
+    );
+    if (stat.mtimeMs < Math.floor(deleteStartedAtMs / 1000) * 1000)
       throw new RecycleBinRefused(
-        `${plan.folder} is no longer the folder the arr moved there`,
+        `${plan.folder} is older than the arr delete, so it is not the folder the arr moved there`,
       );
     // Last look before rm: the real parent is the real pinned bin, and the
     // target is a real directory, not a link.
@@ -259,7 +277,16 @@ export class RecycleBinPurgeService {
       throw new RecycleBinRefused(
         `${plan.folder} does not resolve directly inside the recycle bin ${plan.bin}`,
       );
-    await rm(plan.folder, { recursive: true, force: false });
+    try {
+      await rm(plan.folder, { recursive: true, force: false });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM')
+        throw new RecycleBinRefused(
+          'recycle bin entry not removable (permissions)',
+        );
+      throw error;
+    }
     if (await this.existing(plan.folder))
       throw new RecycleBinRefused(`${plan.folder} remains after removal`);
     this.logger.log(`Removed ${plan.folder} from the recycle bin`);
