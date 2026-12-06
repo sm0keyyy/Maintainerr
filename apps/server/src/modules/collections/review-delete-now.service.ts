@@ -56,6 +56,11 @@ export interface DeleteNowRequest {
   /** Fresh Plex inventory, one read for the whole batch. */
   inventory: MediaItem[];
   checks: ReviewDeleteChecks;
+  /**
+   * Runs as the very last step before the arr request; throw to stop the
+   * delete (a ReviewTargetRefused says why).
+   */
+  finalCheck?: () => Promise<void>;
 }
 
 /**
@@ -205,12 +210,9 @@ export class ReviewDeleteNowService {
     };
     const beforeDelete = async () => {
       state.plan = null;
-      identity.plexIds = await request.checks.validateTarget(
-        collection,
-        membership,
-        target,
-        inventory,
-      );
+      // The slow reads and planning come first; the checks that decide on a
+      // title being watched or playing come last, so they are the newest
+      // look at it before the arr request.
       const type = collection.type as 'movie' | 'show';
       const copies = inventory.filter((item) =>
         identity.plexIds.includes(item.id),
@@ -230,14 +232,28 @@ export class ReviewDeleteNowService {
         neighbours: arrState.neighbours,
         inventory,
       });
-      state.plan = arrState.binPath
-        ? await this.recycleBin.plan(
-            arrState.binPath,
-            target.path,
-            target.kind,
-            arrState.roots,
-          )
-        : null;
+      // An empty or different bin refuses here; there is no delete without
+      // the pinned recycle bin to purge from.
+      const plan = await this.recycleBin.plan(
+        arrState.binPath,
+        target.path,
+        target.kind,
+        arrState.roots,
+      );
+      const examined = [...identity.plexIds].sort().join(',');
+      identity.plexIds = await request.checks.validateTarget(
+        collection,
+        membership,
+        target,
+        inventory,
+      );
+      if ([...identity.plexIds].sort().join(',') !== examined)
+        throw new ReviewTargetRefused(
+          'not-deleted',
+          'The Plex copies of the title changed during the final checks',
+        );
+      await request.finalCheck?.();
+      state.plan = plan;
     };
     let cleanupFailed = false;
     let failure: unknown;

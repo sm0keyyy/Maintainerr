@@ -140,7 +140,58 @@ describe('RecycleBinPurgeService', () => {
       symlinkSync(outside, join(root, 'sonarr'));
       await expect(
         service.plan(join(root, 'sonarr'), '/tv/Show', 'sonarr'),
-      ).rejects.toThrow(/link or resolves elsewhere/);
+      ).rejects.toThrow(/has a link on its path/);
+    });
+
+    it('refuses a root that is, or sits behind, a link', async () => {
+      const link = join(sandbox, 'bin-link');
+      symlinkSync(root, link);
+      process.env.REVIEW_RECYCLE_BIN_ROOT = link;
+      await expect(
+        service.plan(join(link, 'radarr'), '/tv/Show', 'radarr'),
+      ).rejects.toThrow(/has a link on its path/);
+    });
+
+    it('refuses when a protected path is, by real path, the root or inside it', async () => {
+      const alias = join(sandbox, 'library-alias');
+      symlinkSync(root, alias);
+      await expect(
+        service.plan(bin, '/movies/Alien', 'radarr', [alias]),
+      ).rejects.toThrow(/overlaps/);
+      const inner = join(bin, 'inner');
+      mkdirSync(inner);
+      const innerAlias = join(sandbox, 'inner-alias');
+      symlinkSync(inner, innerAlias);
+      await expect(
+        service.plan(bin, '/movies/Alien', 'radarr', [innerAlias]),
+      ).rejects.toThrow(/overlaps/);
+    });
+
+    it.each([
+      ['an empty bin', ''],
+      ['a blank bin', '   '],
+      ['a bin with a parent step', `${root}/radarr/../radarr`],
+    ])('refuses when the arr reports %s', async (_what, reported) => {
+      await expect(
+        service.plan(reported, '/movies/Alien', 'radarr'),
+      ).rejects.toThrow(/must be/);
+    });
+
+    it('refuses a malformed bin setting', async () => {
+      await expect(
+        service.plan(undefined as unknown as string, '/movies/Alien', 'radarr'),
+      ).rejects.toThrow(/must be/);
+    });
+
+    it.each([
+      '/data/library/movies/../Alien',
+      '/data/library/movies/./Alien',
+      '/data/library//movies/Alien',
+      '/data/library/movies/Alien//',
+    ])('refuses a non-canonical arr path (%s)', async (titlePath) => {
+      await expect(service.plan(bin, titlePath, 'radarr')).rejects.toThrow(
+        /not a canonical POSIX path/,
+      );
     });
 
     it('refuses a bin that is not mounted', async () => {
@@ -240,6 +291,22 @@ describe('RecycleBinPurgeService', () => {
       await expect(
         service.purge({ ...plan, folder: victim }, seen),
       ).rejects.toThrow(RecycleBinRefused);
+      expect(existsSync(join(victim, 'movie.mkv'))).toBe(true);
+    });
+
+    it('refuses a plan that is not strictly inside a pinned bin', async () => {
+      const plan = await planned('Alien (1979)');
+      const victim = moved('Precious', outside);
+      const seen = { dev: BigInt(0), ino: BigInt(0), mtimeNs: BigInt(0) };
+      for (const bad of [
+        { ...plan, bin: root, folder: join(root, 'Alien (1979)') },
+        { ...plan, bin: outside, root: sandbox, folder: victim },
+        { ...plan, name: '..', folder: join(bin, '..') },
+        { ...plan, root: '/' },
+      ])
+        await expect(service.purge(bad, seen)).rejects.toThrow(
+          /strictly inside a pinned recycle bin/,
+        );
       expect(existsSync(join(victim, 'movie.mkv'))).toBe(true);
     });
   });

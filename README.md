@@ -344,27 +344,37 @@ after another; one that fails does not stop the rest.
 Just before each arr delete, for that title alone and with nothing cached from
 an earlier title, the protections are read again (partly watched, Seerr
 requests, every watchlist; an unreadable source refuses the delete) and the
-arr folder is fenced. The delete is refused, with the reason, when the folder
-is or holds an arr root folder, lies outside every root folder, overlaps
-another arr title's folder or holds its file, or holds a Plex title with a
-different provider id.
+arr folder is fenced. Every arr path must be canonical (absolute, no `.`, `..`
+or empty segment, no backslash or edge whitespace) and is compared in that
+form. The delete is refused, with the reason, when the folder is or holds an
+arr root folder, lies outside every root folder, overlaps another arr title's
+folder or holds its file, or holds a Plex title with a different provider id.
+The last step before the arr request is the fresh watch, age, exclusion and
+active-session check, so it is the newest look at the title; a change in the
+title's Plex copies during the slow reads refuses the delete.
 
-The arr moves the title's folder into its recycle bin when one is set. Right
-after that, only that folder, `<recycle bin>/<title folder name>`, is removed
-from the bin so the space frees at once. Each arr is pinned to its own bin,
-`<REVIEW_RECYCLE_BIN_ROOT>/radarr` or `/sonarr` (root default
+There is no delete without the arr's recycle bin. Each arr is pinned to its
+own bin, `<REVIEW_RECYCLE_BIN_ROOT>/radarr` or `/sonarr` (root default
 `/data/recycle-bin`), and the container must see it at that path (mount the
-host recycle bin there). Before the arr delete, the delete is refused when the
-arr reports any other bin, the root is `/` or overlaps `/data/library` or an
-arr root folder, the arr path has a backslash or leading or trailing
-whitespace, the bin is a link or not mounted, or the bin already holds a
-folder with the title's name. The folder name is taken exactly from the arr
-path. Right after the arr delete the moved folder's device, inode and
-modification time are noted; before removal every directory from the root down
-is checked again for links and the folder must still match. Node has no
-`openat`, so a process that can write to the bin could still swap the folder
-between that last check and the removal. A missing moved folder is reported as
-a failure (`arrDeleted: true`) and nothing else is removed.
+host recycle bin there). The arr must report exactly that bin: an empty,
+malformed or different bin refuses the delete. The root and bin are resolved
+to real paths and must be real directories with no link anywhere on their
+path; the real root must not be `/`, and neither root nor bin may equal,
+contain or sit inside `/data/library` or an arr root folder (compared as
+written and by real path). The folder name is taken exactly from the arr path,
+and the bin must not already hold a folder with that name.
+
+After the arr moves the title's folder into the bin, only that folder,
+`<bin>/<title folder name>`, is removed, so the space frees at once. Right
+after the arr delete the moved folder's device, inode and modification time
+are noted; before removal the plan is checked to be strictly inside the pinned
+bin, root, bin and folder are lstat-checked as real directories, the folder
+must still match what was noted, and the real parent is verified to be the
+bin immediately before `rm`. Node has no `openat`, so a process that can write
+to the bin could still swap the folder between that last check and the
+removal; the bounds above mean that can at worst remove another recycle-bin
+entry, never library media. A missing moved folder is reported as a failure
+(`arrDeleted: true`) and nothing else is removed.
 
 ## Leaving soon (titles approved earlier)
 
@@ -489,9 +499,10 @@ API (no authentication; restrict access to trusted hosts):
   rules and collections lock (409 while a run holds it). Every id must be a row
   that is still pending and has its Plex Leaving soon collection, or nothing is
   touched (400). As in the daily job, a title removed from the Plex Leaving
-  soon shelf is cancelled, and an unreadable shelf leaves it pending. Returns
-  the per-title outcomes; a title that cannot be checked or deleted stays
-  pending with its reason in its note.
+  soon shelf is cancelled and an unreadable shelf leaves it pending; the shelf
+  is read again for each row, before it is claimed and as the last step before
+  its arr request. Returns the per-title outcomes; a title that cannot be
+  checked or deleted stays pending with its reason in its note.
 - `POST /api/review/leaving-soon/:id/cancel`: pull a pending title back before
   its date and remove it from Plex Leaving soon. Returns 409 once the job has
   started deleting it or it is already resolved.

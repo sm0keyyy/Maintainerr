@@ -32,7 +32,10 @@ import { CollectionsService } from './collections.service';
 import { Collection } from './entities/collection.entities';
 import { CollectionMedia } from './entities/collection_media.entities';
 import { ReviewPending } from './entities/review-pending.entities';
-import { ReviewDeletionJobService } from './review-deletion-job.service';
+import {
+  ReviewDeletionJobService,
+  SHELF_REMOVED,
+} from './review-deletion-job.service';
 import { ReviewDeleteNowService } from './review-delete-now.service';
 import { ReviewLeavingSoonService } from './review-leaving-soon.service';
 import { ReviewProtections } from './review-list';
@@ -849,7 +852,7 @@ describe('Leaving soon daily job', () => {
       expect(deleteNow.deleteNow).not.toHaveBeenCalled();
     });
 
-    it('reads the Plex inventory and shelf once for the whole run', async () => {
+    it('reads the Plex inventory once for the run but the shelf again for every row', async () => {
       leavingSoon.pendingRows.mockResolvedValue([
         pendingRow(),
         pendingRow({ id: 11, mediaServerId: '778' }),
@@ -857,8 +860,70 @@ describe('Leaving soon daily job', () => {
       leavingSoon.children.mockResolvedValue(new Set(['777', '778']));
       await job.deletePendingNow([10, 11]);
       expect(review.inventory).toHaveBeenCalledTimes(1);
-      expect(leavingSoon.children).toHaveBeenCalledTimes(1);
+      expect(leavingSoon.children).toHaveBeenCalledTimes(2);
       expect(deleteNow.deleteNow).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not reuse the first row shelf read: a title taken off the shelf meanwhile is cancelled', async () => {
+      const second = pendingRow({ id: 11, mediaServerId: '778' });
+      leavingSoon.pendingRows.mockResolvedValue([pendingRow(), second]);
+      leavingSoon.children
+        .mockResolvedValueOnce(new Set(['777', '778']))
+        .mockResolvedValueOnce(new Set(['777']));
+      const result = await job.deletePendingNow([10, 11]);
+      expect(result.items.map((item) => item.status)).toEqual([
+        'deleted',
+        'saved',
+      ]);
+      expect(leavingSoon.release).toHaveBeenCalledWith(
+        second,
+        'cancelled',
+        SHELF_REMOVED,
+      );
+      expect(deleteNow.deleteNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('hands the delete a final shelf check; a title removed at that moment is cancelled, not deleted', async () => {
+      const row = pendingRow();
+      leavingSoon.pendingRows.mockResolvedValue([row]);
+      let finalCheck: (() => Promise<void>) | undefined;
+      deleteNow.deleteNow.mockImplementation(async (request) => {
+        finalCheck = request.finalCheck;
+        // Someone takes the title off the shelf while the slow checks run.
+        leavingSoon.children.mockResolvedValue(new Set(['555']));
+        try {
+          await finalCheck!();
+        } catch (error) {
+          return {
+            kind: 'saved' as const,
+            outcome: answer(request.identity, {
+              status: 'saved',
+              reason: (error as Error).message,
+              arrDeleted: false,
+              seerr: null,
+              purgedFolder: null,
+            }),
+          };
+        }
+        throw new Error('the final check should have refused');
+      });
+      await job.deletePendingNow([10]);
+      expect(leavingSoon.release).toHaveBeenCalledWith(
+        row,
+        'cancelled',
+        SHELF_REMOVED,
+        'deleting',
+      );
+      expect(leavingSoon.removeFromPlex).not.toHaveBeenCalled();
+    });
+
+    it('the final shelf check passes while the title is still on the shelf and fails closed when the shelf is unreadable', async () => {
+      leavingSoon.pendingRows.mockResolvedValue([pendingRow()]);
+      await job.deletePendingNow([10]);
+      const [request] = deleteNow.deleteNow.mock.calls[0];
+      await expect(request.finalCheck!()).resolves.toBeUndefined();
+      leavingSoon.children.mockRejectedValue(new Error('Plex 500'));
+      await expect(request.finalCheck!()).rejects.toThrow('Plex 500');
     });
 
     it('treats a title removed from the Plex Leaving soon shelf as cancelled and deletes nothing', async () => {

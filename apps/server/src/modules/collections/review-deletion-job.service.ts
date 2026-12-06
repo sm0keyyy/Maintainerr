@@ -65,6 +65,9 @@ export interface ReviewJobSummary {
 
 /** Days the arr Recycling Bin keeps deleted files (M21). */
 export const REVIEW_RECYCLE_DAYS = 7;
+/** Why a title is left alone when someone took it off the Plex shelf. */
+export const SHELF_REMOVED =
+  'Removed from Plex Leaving soon before its date; treated as cancelled';
 const REVIEW_WINDOW_MS = 365 * 86400000;
 
 const errorText = (error: unknown): string =>
@@ -258,20 +261,6 @@ export class ReviewDeletionJobService {
       await this.leavingSoon.release(row, 'not-deleted', reason);
       return this.outcome(row, 'failed', reason);
     }
-    let shown: Set<string>;
-    try {
-      shown = await reads.get(`leaving:${row.plexCollectionId}`, () =>
-        this.leavingSoon.children(row.plexCollectionId),
-      );
-    } catch (error) {
-      return waiting(`Plex Leaving soon unread: ${errorText(error)}`);
-    }
-    if (!shown.has(row.mediaServerId)) {
-      const reason =
-        'Removed from Plex Leaving soon before its date; treated as cancelled';
-      await this.leavingSoon.release(row, 'cancelled', reason);
-      return this.outcome(row, 'saved', reason);
-    }
     let inventory: MediaItem[];
     try {
       inventory = await reads.get(`inventory:${collection.type}`, () =>
@@ -279,6 +268,18 @@ export class ReviewDeletionJobService {
       );
     } catch (error) {
       return waiting(errorText(error));
+    }
+    // This row's own, current view of the shelf; never shared with a title
+    // handled earlier in the run.
+    let shown: Set<string>;
+    try {
+      shown = await this.leavingSoon.children(row.plexCollectionId);
+    } catch (error) {
+      return waiting(`Plex Leaving soon unread: ${errorText(error)}`);
+    }
+    if (!shown.has(row.mediaServerId)) {
+      await this.leavingSoon.release(row, 'cancelled', SHELF_REMOVED);
+      return this.outcome(row, 'saved', SHELF_REMOVED);
     }
     if (!(await this.leavingSoon.transition(row, 'pending', 'deleting')))
       return this.outcome(row, 'failed', 'Another run already took this title');
@@ -297,12 +298,23 @@ export class ReviewDeletionJobService {
       identity: this.identity(row),
       inventory,
       checks: this.review,
+      // The newest look at the shelf, just before the arr request.
+      finalCheck: async () => {
+        const shelf = await this.leavingSoon.children(row.plexCollectionId);
+        if (!shelf.has(row.mediaServerId))
+          throw new ReviewTargetRefused('saved', SHELF_REMOVED);
+      },
     });
     const arr = row.arrService === 'radarr' ? 'Radarr' : 'Sonarr';
     const reason = outcome.reason ?? '';
     switch (kind) {
       case 'saved':
-        await this.leavingSoon.release(row, 'saved', reason, 'deleting');
+        await this.leavingSoon.release(
+          row,
+          reason === SHELF_REMOVED ? 'cancelled' : 'saved',
+          reason,
+          'deleting',
+        );
         break;
       case 'refused':
         await this.leavingSoon.release(row, 'not-deleted', reason, 'deleting');

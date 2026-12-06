@@ -10,16 +10,22 @@
   with list exclusions off.
 - Approval deletes at once. Confirming a review deletes the ticked titles
   permanently through Radarr/Sonarr with files and without an import-list
-  exclusion, after the same protections the daily job applies (identity, watch
-  and age window, sessions, Seerr request and watchlist), clears the Seerr
-  entry, audits each title, and removes exactly that title's moved folder from
-  the arr recycle bin (inside `REVIEW_RECYCLE_BIN_ROOT`, default
-  `/data/recycle-bin`). Nothing goes to Plex "Leaving soon" any more. The
-  response and the review page report each title as deleted, saved with its
-  reason, or failed.
-- Add `POST /api/review/leaving-soon/delete-now`, which runs titles approved
-  before this change through the same immediate path. The 04:30 job still
-  settles any that remain.
+  exclusion. Just before each arr request, per title and with nothing cached
+  between titles, it re-reads partly watched state, Seerr requests and
+  watchlists, fences the arr folder (not a root, no overlap with another title,
+  no other Plex title or provider id; canonical paths only), plans the pinned
+  recycle bin, and ends with the fresh watch, age and active-session check.
+  It then clears the Seerr entry, audits each title, and removes exactly that
+  title's moved folder from the arr's bin. Each arr must report its pinned bin
+  `<REVIEW_RECYCLE_BIN_ROOT>/radarr|sonarr` (default `/data/recycle-bin`);
+  an empty or different bin, a link on its path, or an overlap with the
+  library or an arr root refuses the delete. Nothing goes to Plex "Leaving
+  soon" any more. The response and the review page report each title as
+  deleted, saved with its reason, or failed.
+- Add `POST /api/review/leaving-soon/delete-now` with `{"ids":[...]}`, which
+  runs only the listed pending rows approved before this change through the
+  same immediate path, reading the Leaving soon shelf again for each row. The
+  04:30 job still settles any that remain.
 - Add `GET /api/review/leaving-soon` and `POST /api/review/leaving-soon/:id/cancel`,
   a Leaving soon badge component with a Keep button, and notification type 4096
   for the daily Leaving soon summary.

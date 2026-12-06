@@ -146,4 +146,53 @@ describe('arr folder fence', () => {
       }),
     ).toMatch(/different provider id/);
   });
+
+  it.each([
+    '/data/library/movies/../movies/True Grit (2010)',
+    '/data/library/movies/./True Grit (2010)',
+    '/data/library//movies/True Grit (2010)',
+    '/data/library/movies/True Grit (2010)//',
+    '/data/library/movies/True Grit (2010) ',
+    'data/library/movies/True Grit (2010)',
+    '/data/library/movies\\True Grit (2010)',
+  ])('refuses a non-canonical arr folder (%s)', (path) => {
+    expect(refusal(input({ target: { ...target, path } }))).toMatch(
+      /not a canonical absolute path/,
+    );
+  });
+
+  it('refuses a non-canonical root, neighbour folder or neighbour file', () => {
+    expect(refusal(input({ roots: ['/data/library/movies/..'] }))).toMatch(
+      /arr root folder/,
+    );
+    expect(
+      refusal(
+        input({ neighbours: [{ id: 9, path: '/data/library/movies/../x' }] }),
+      ),
+    ).toMatch(/folder of arr title 9/);
+    expect(
+      refusal(
+        input({
+          neighbours: [
+            {
+              id: 9,
+              path: '/data/library/movies/Alien (1979)',
+              filePath: '/data/library/movies//True Grit (2010)/a.mkv',
+            },
+          ],
+        }),
+      ),
+    ).toMatch(/file of arr title 9/);
+  });
+
+  it('compares canonical forms: a trailing slash does not hide an overlap', () => {
+    expect(
+      refusal(
+        input({
+          roots: ['/data/library/movies/'],
+          neighbours: [{ id: 9, path: `${target.path}/` }],
+        }),
+      ),
+    ).toMatch(/overlaps the folder/);
+  });
 });

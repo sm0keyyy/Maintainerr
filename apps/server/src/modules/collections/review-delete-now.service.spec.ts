@@ -437,17 +437,83 @@ describe('Immediate review delete', () => {
     expect(result.outcome.reason).toContain('no longer the folder');
   });
 
-  it('deletes for good without a purge when the arr has no recycle bin', async () => {
-    getRecycleBin.mockResolvedValue({ path: '', cleanupDays: 0 });
-    const result = await service.deleteNow(request());
-    expect(result.outcome).toMatchObject({
-      status: 'deleted',
-      arrDeleted: true,
-      purgedFolder: null,
+  it.each([
+    ['an empty bin', { path: '', cleanupDays: 0 }],
+    ['another bin', { path: '/data/recycle-bin/sonarr', cleanupDays: 7 }],
+  ])('refuses the delete when the arr reports %s', async (_what, bin) => {
+    getRecycleBin.mockResolvedValue(bin);
+    recycleBin.plan.mockImplementation(async (reported) => {
+      throw new RecycleBinRefused(
+        `radarr reports recycle bin "${reported}"; it must be ${plan.bin}`,
+      );
     });
-    expect(recycleBin.plan).not.toHaveBeenCalled();
+    const result = await service.deleteNow(request());
+    expect(recycleBin.plan).toHaveBeenCalledWith(
+      bin.path,
+      moviePath,
+      'radarr',
+      ['/data/library/movies'],
+    );
+    expect(result.outcome).toMatchObject({
+      status: 'failed',
+      arrDeleted: false,
+      reason: expect.stringContaining('must be'),
+    });
+    expect(arrDelete).not.toHaveBeenCalled();
     expect(recycleBin.capture).not.toHaveBeenCalled();
     expect(recycleBin.purge).not.toHaveBeenCalled();
+  });
+
+  it('makes the watch and session re-check the last step before the arr delete', async () => {
+    await service.deleteNow(request());
+    const last = checks.validateTarget.mock.invocationCallOrder[1];
+    expect(last).toBeGreaterThan(checks.reviewProtections.mock.invocationCallOrder[0]);
+    expect(last).toBeGreaterThan(getRecycleBin.mock.invocationCallOrder[0]);
+    expect(last).toBeGreaterThan(recycleBin.plan.mock.invocationCallOrder[0]);
+    expect(last).toBeLessThan(arrDelete.mock.invocationCallOrder[0]);
+  });
+
+  it('saves a title that starts playing during the slow reads, deleting nothing', async () => {
+    checks.validateTarget
+      .mockResolvedValueOnce(['777'])
+      .mockRejectedValueOnce(
+        new ReviewTargetRefused('saved', 'Affected Plex item is playing'),
+      );
+    const result = await service.deleteNow(request());
+    // The slow work happened first; the session check came after it.
+    expect(recycleBin.plan).toHaveBeenCalledTimes(1);
+    expect(result.kind).toBe('saved');
+    expect(result.outcome.reason).toBe('Affected Plex item is playing');
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the Plex copies of the title changed during the final checks', async () => {
+    checks.validateTarget
+      .mockResolvedValueOnce(['777'])
+      .mockResolvedValueOnce(['777', '888']);
+    const result = await service.deleteNow(request());
+    expect(result.kind).toBe('refused');
+    expect(result.outcome.reason).toMatch(/changed during the final checks/);
+    expect(arrDelete).not.toHaveBeenCalled();
+  });
+
+  it('runs the caller final check last, and stops the delete when it throws', async () => {
+    const finalCheck = jest
+      .fn()
+      .mockRejectedValue(new ReviewTargetRefused('saved', 'taken off the shelf'));
+    const result = await service.deleteNow({ ...request(), finalCheck });
+    expect(finalCheck.mock.invocationCallOrder[0]).toBeGreaterThan(
+      checks.validateTarget.mock.invocationCallOrder[1],
+    );
+    expect(result.outcome).toMatchObject({
+      status: 'saved',
+      reason: 'taken off the shelf',
+    });
+    expect(arrDelete).not.toHaveBeenCalled();
+    // Without it the delete goes through.
+    arrDelete.mockClear();
+    await service.deleteNow({ ...request(), finalCheck: jest.fn() });
+    expect(arrDelete).toHaveBeenCalledTimes(1);
   });
 
   it.each([
